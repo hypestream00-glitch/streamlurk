@@ -1,0 +1,47 @@
+{
+  "appId": "com.streamlurk.app",
+  "productName": "StreamLurk",
+  "files": ["out/**/*", "package.json"],
+  "directories": {
+    "output": "dist",
+    "buildResources": "build"
+  },
+  "artifactName": "StreamLurk-${version}-${arch}.${ext}",
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "${env.GH_OWNER}",
+      "repo": "${env.GH_REPO}",
+      "releaseType": "release"
+    }
+  ],
+  "generateUpdatesFilesForAllChannels": true,
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "protocols": [
+    {
+      "name": "StreamLurk OAuth",
+      "schemes": ["streamlurk"]
+    }
+  ],
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true
+  },
+  "portable": {
+    "artifactName": "StreamLurk-${version}-portable.${ext}"
+  }
+}

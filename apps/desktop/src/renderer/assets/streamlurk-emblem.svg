@@ -1,0 +1,26 @@
+<svg width="768" height="768" viewBox="0 0 768 768" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bgGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(384 404) rotate(90) scale(300 320)">
+      <stop stop-color="#5DFF00" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#5DFF00" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="iconGlow" x="38" y="130" width="692" height="514" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feFlood flood-opacity="0" result="BackgroundImageFix"/>
+      <feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/>
+      <feGaussianBlur stdDeviation="4" result="effect1_foregroundBlur"/>
+    </filter>
+  </defs>
+
+  <rect width="768" height="768" rx="120" fill="#01060E"/>
+  <rect width="768" height="768" rx="120" fill="url(#bgGlow)"/>
+
+  <g filter="url(#iconGlow)">
+    <path d="M250 226C252 185 285 152 326 152H554L516 170H334C305 170 281 192 278 221L271 288H77L262 314L256 352L78 376L248 392L250 430C252 471 285 504 326 504H336L324 610L448 516H550C591 516 624 483 626 442L628 268C629 225 594 190 552 190H528L543 168H554C606 168 648 212 648 266L646 444C644 497 601 538 548 538H455L314 643C302 651 286 641 288 626L299 538H326C273 538 230 495 228 442L226 404L58 388C46 387 43 370 55 367L229 350L235 316L53 299C41 298 41 281 53 280L253 278L258 221C262 180 296 148 338 148H554C566 148 567 164 556 168H338C291 168 253 204 250 251L250 226Z" fill="#B9FF18"/>
+    <path d="M300 232C300 203 323 180 352 180H552C581 180 604 203 604 232V432C604 461 581 484 552 484H440L336 555L347 484H352C323 484 300 461 300 432V232Z" stroke="#EDF3FF" stroke-width="16" stroke-linejoin="round"/>
+    <path d="M330 358C367 317 417 295 468 295C519 295 569 317 606 358C569 399 519 421 468 421C417 421 367 399 330 358Z" fill="#EDF3FF"/>
+    <circle cx="468" cy="358" r="55" fill="#030913"/>
+    <path d="M437 377C437 396 452 411 471 411C490 411 505 396 505 377" stroke="#B9FF18" stroke-width="12" stroke-linecap="round"/>
+    <circle cx="482" cy="340" r="12" fill="#EDF3FF"/>
+    <path d="M525 250L575 280L525 310V250Z" fill="#B9FF18"/>
+  </g>
+</svg>

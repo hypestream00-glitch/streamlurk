@@ -1,0 +1,52 @@
+{
+  "name": "@streamlurk/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.12.0",
+  "description": "StreamLurk desktop app",
+  "author": "StreamLurk",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build:icons": "node scripts/generate-brand-icons.mjs",
+    "build:runtime-env": "node scripts/generate-runtime-env.mjs",
+    "build": "pnpm run build:runtime-env && electron-vite build && node ../../scripts/verify-kick-ipc-build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:rotation-manager": "tsx --test tests/RotationManager.test.ts",
+    "preview": "electron-vite preview",
+    "electron-builder": "electron-builder --config electron-builder.config.mjs",
+    "dist": "pnpm run build && pnpm run electron-builder -- --win nsis portable --x64",
+    "dist:win": "pnpm run build && pnpm run electron-builder -- --win nsis --x64",
+    "dist:portable": "pnpm run build && pnpm run electron-builder -- --win portable --x64",
+    "diagnostics": "pnpm run build && electron ./out/main/index.js --diagnostics",
+    "release": "pnpm run dist"
+  },
+  "dependencies": {
+    "@streamlurk/shared": "workspace:*",
+    "@supabase/supabase-js": "^2.45.4",
+    "dotenv": "^17.4.2",
+    "electron-updater": "^6.8.9",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.21.0",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "autoprefixer": "^10.4.20",
+    "electron": "^32.2.0",
+    "electron-builder": "^26.0.6",
+    "electron-vite": "^2.3.0",
+    "png-to-ico": "^3.0.1",
+    "postcss": "^8.4.49",
+    "sharp": "^0.35.3",
+    "tailwindcss": "^3.4.15",
+    "tsx": "^4.23.1",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11"
+  }
+}

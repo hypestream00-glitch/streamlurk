@@ -1,0 +1,30 @@
+<svg width="740" height="172" viewBox="0 0 740 172" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="740" y2="172" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#111D20" stop-opacity="0.94"/>
+      <stop offset="1" stop-color="#0A1319" stop-opacity="0.88"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(122 86) rotate(2.3) scale(620 220)">
+      <stop stop-color="#B7FF18" stop-opacity="0.23"/>
+      <stop offset="1" stop-color="#B7FF18" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="2" y="2" width="736" height="168" rx="44" fill="url(#bg)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <rect x="2" y="2" width="736" height="168" rx="44" fill="url(#shine)"/>
+
+  <rect x="30" y="30" width="112" height="112" rx="28" fill="#1A2A24" stroke="#B7FF18" stroke-opacity="0.42" stroke-width="4"/>
+
+  <g transform="translate(42 42) scale(0.72)">
+    <path d="M46 8C30 8 16 20 14 36L10 66L-30 67M46 8H184L168 16H82C65 16 51 29 49 46L44 76L-26 78M46 8L40 38L-34 92" stroke="#B7FF18" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M56 46C56 24 74 6 96 6H216C238 6 256 24 256 46V144C256 166 238 184 216 184H164L100 224L108 184H96C74 184 56 166 56 144V46Z" stroke="#EBF2FF" stroke-width="10" stroke-linejoin="round"/>
+    <path d="M84 110C102 87 126 75 150 75C174 75 198 87 216 110C198 133 174 145 150 145C126 145 102 133 84 110Z" fill="#EBF2FF"/>
+    <circle cx="150" cy="110" r="28" fill="#081117"/>
+    <path d="M136 121C136 131 144 139 154 139C164 139 172 131 172 121" stroke="#B7FF18" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="156" cy="102" r="6" fill="#EBF2FF"/>
+    <path d="M205 58L230 74L205 90V58Z" fill="#B7FF18"/>
+  </g>
+
+  <text x="172" y="74" fill="#F2F6FF" font-family="Segoe UI, Arial, sans-serif" font-size="52" font-weight="700" letter-spacing="0.2">StreamLurk</text>
+  <text x="174" y="118" fill="#AEBBD3" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="600" letter-spacing="4.6">CONTROL HUB</text>
+</svg>

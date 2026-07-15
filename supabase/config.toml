@@ -1,0 +1,4 @@
+project_id = "ezbsdzngtxdznnrjktid"
+
+[functions.kick-callback]
+verify_jwt = false
