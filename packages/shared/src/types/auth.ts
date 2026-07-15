@@ -35,6 +35,7 @@ export interface KickOAuthAttemptSnapshot {
 
 export interface KickOAuthErrorPayload {
   message: string;
+  attemptTime: string;
   correlationId: string;
   diagnosticCode: string;
   diagnosticFilePath: string | null;

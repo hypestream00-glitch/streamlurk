@@ -1,6 +1,6 @@
 {
   "name": "@streamlurk/desktop",
-  "version": "1.0.4-diagnostic.1",
+  "version": "1.0.4-diagnostic.2",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@9.12.0",

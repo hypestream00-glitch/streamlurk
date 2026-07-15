@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { app } from 'electron';
+import { app, clipboard, shell } from 'electron';
 import type {
   AuthSession,
   IAuthService,
@@ -230,6 +230,21 @@ export class SupabaseAuthService implements IAuthService {
 
       this.kickAuthPending = false;
       this.clearKickAuthTimeout();
+
+      const serialized = serializeError(error);
+      const diagnostic = await this.persistKickDiagnostic(serialized);
+      const payload: KickOAuthErrorPayload = {
+        ...diagnostic,
+        attemptTime: new Date().toISOString(),
+        message: 'Não foi possível concluir o login.'
+      };
+      this.lastKickDiagnostic = payload;
+      this.oauthErrorListeners.forEach((listener) => listener(payload.message));
+      this.oauthDiagnosticListeners.forEach((listener) => listener(payload));
+      void this.exportLatestKickDiagnosticBundle({ auto: true }).catch((exportError) => {
+        console.warn('[KICK_AUTH] failed to auto-export diagnostic bundle', exportError);
+      });
+
       throw error;
     }
   }
@@ -277,10 +292,60 @@ export class SupabaseAuthService implements IAuthService {
     return this.lastKickDiagnostic;
   }
 
-  async exportLatestKickDiagnosticBundle(): Promise<string | null> {
+  private sanitizeLogContent(raw: string): string {
+    return raw
+      .replace(/(access[_-]?token\s*[=:]\s*)([^\s,;]+)/gi, '$1***')
+      .replace(/(refresh[_-]?token\s*[=:]\s*)([^\s,;]+)/gi, '$1***')
+      .replace(/(authorization\s*:\s*bearer\s+)([^\s]+)/gi, '$1***')
+      .replace(/(client_secret\s*[=:]\s*)([^\s,;]+)/gi, '$1***')
+      .replace(/(cookie\s*:\s*)(.+)$/gim, '$1***');
+  }
+
+  private async writeDiagnosticReadme(options: {
+    readmePath: string;
+    attemptTime: string;
+    diagnosticCode: string;
+    correlationId: string;
+    appVersion: string;
+    commit: string;
+    environment: string;
+    backendVersion: string;
+    zipPath: string;
+  }): Promise<void> {
+    const content = [
+      'StreamLurk - Diagnostic Bundle',
+      '',
+      `Attempt Time: ${options.attemptTime}`,
+      `Diagnostic Code: ${options.diagnosticCode}`,
+      `CorrelationId: ${options.correlationId}`,
+      `Version: ${options.appVersion}`,
+      `Commit: ${options.commit}`,
+      `Environment: ${options.environment}`,
+      `Backend Version: ${options.backendVersion}`,
+      `ZIP: ${options.zipPath}`,
+      '',
+      'Included files:',
+      '- oauth-diagnostic.json',
+      '- boot.log',
+      '- app.log',
+      '- renderer.log',
+      '- updater.log',
+      '',
+      'Sensitive data was redacted (tokens/cookies/client_secret).'
+    ].join('\n');
+
+    await writeFile(options.readmePath, content, 'utf8');
+  }
+
+  async exportLatestKickDiagnosticBundle(options?: { auto?: boolean }): Promise<string | null> {
     const logsDir = app.getPath('logs');
     const latestDiagnosticPath = this.getLatestDiagnosticJsonPath();
     const diagnosticCode = this.lastKickDiagnostic?.diagnosticCode ?? 'SL-LATEST';
+    const correlationId = this.lastKickDiagnostic?.correlationId ?? 'N/A';
+    const attemptTime = this.lastKickDiagnostic?.attemptTime ?? new Date().toISOString();
+    const commit = await this.readRuntimeEnvValue('STREAMLURK_BUILD_COMMIT') ?? 'unknown';
+    const environment = await this.readRuntimeEnvValue('STREAMLURK_BUILD_ENV') ?? 'diagnostic';
+    const backendVersion = await this.readRuntimeEnvValue('STREAMLURK_BACKEND_VERSION') ?? 'kick-token-exchange v2';
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const exportDir = path.join(logsDir, `oauth-diagnostic-${diagnosticCode}-${timestamp}`);
     await mkdir(exportDir, { recursive: true });
@@ -288,7 +353,7 @@ export class SupabaseAuthService implements IAuthService {
     const copyIfExists = async (sourcePath: string, targetName: string, fallbackContent = ''): Promise<void> => {
       try {
         const content = await readFile(sourcePath, 'utf8');
-        await writeFile(path.join(exportDir, targetName), content, 'utf8');
+        await writeFile(path.join(exportDir, targetName), this.sanitizeLogContent(content), 'utf8');
       } catch {
         await writeFile(path.join(exportDir, targetName), fallbackContent, 'utf8');
       }
@@ -315,10 +380,21 @@ export class SupabaseAuthService implements IAuthService {
       .filter((line) => line.includes('[renderer:console]') || line.includes('[BOOT] Renderer'))
       .join('\n');
 
-    await writeFile(path.join(exportDir, 'app.log'), appLog, 'utf8');
-    await writeFile(path.join(exportDir, 'renderer.log'), rendererLog, 'utf8');
+    await writeFile(path.join(exportDir, 'app.log'), this.sanitizeLogContent(appLog), 'utf8');
+    await writeFile(path.join(exportDir, 'renderer.log'), this.sanitizeLogContent(rendererLog), 'utf8');
 
-    const zipPath = path.join(logsDir, `oauth-diagnostic-${diagnosticCode}-${timestamp}.zip`);
+    const summary = {
+      version: app.getVersion(),
+      commit,
+      environment,
+      backendVersion,
+      attemptTime,
+      diagnosticCode,
+      correlationId
+    };
+    await writeFile(path.join(exportDir, 'diagnostic-summary.json'), JSON.stringify(summary, null, 2), 'utf8');
+
+    const zipPath = path.join(app.getPath('desktop'), 'StreamLurk-Diagnostic.zip');
     await this.execFileAsync('powershell.exe', [
       '-NoProfile',
       '-ExecutionPolicy',
@@ -326,6 +402,25 @@ export class SupabaseAuthService implements IAuthService {
       '-Command',
       `Compress-Archive -Path '${exportDir.replace(/'/g, "''")}\\*' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`
     ]);
+
+    const readmePath = path.join(app.getPath('desktop'), 'README.txt');
+    await this.writeDiagnosticReadme({
+      readmePath,
+      attemptTime,
+      diagnosticCode,
+      correlationId,
+      appVersion: app.getVersion(),
+      commit,
+      environment,
+      backendVersion,
+      zipPath
+    });
+
+    if (options?.auto) {
+      clipboard.writeText(diagnosticCode);
+      shell.showItemInFolder(zipPath);
+      void shell.openPath(readmePath);
+    }
 
     return zipPath;
   }
@@ -362,11 +457,16 @@ export class SupabaseAuthService implements IAuthService {
       const safeMessage = 'Não foi possível concluir o login.';
       const payload: KickOAuthErrorPayload = {
         ...diagnostic,
+        attemptTime: new Date().toISOString(),
         message: safeMessage
       };
       this.lastKickDiagnostic = payload;
       this.oauthErrorListeners.forEach((listener) => listener(safeMessage));
       this.oauthDiagnosticListeners.forEach((listener) => listener(payload));
+
+      void this.exportLatestKickDiagnosticBundle({ auto: true }).catch((exportError) => {
+        console.warn('[KICK_AUTH] failed to auto-export diagnostic bundle', exportError);
+      });
     }
   }
 

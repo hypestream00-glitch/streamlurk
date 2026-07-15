@@ -28,6 +28,7 @@ export function LoginPage(): JSX.Element {
   const [showPasswordFallback, setShowPasswordFallback] = useState(false);
   const [copiedDiagnostic, setCopiedDiagnostic] = useState(false);
   const [exportedDiagnostic, setExportedDiagnostic] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
 
   const handleKickClick = async (): Promise<void> => {
     try {
@@ -83,6 +84,21 @@ export function LoginPage(): JSX.Element {
     setTimeout(() => setExportedDiagnostic(false), 2000);
   };
 
+  const handleCopyAll = async (): Promise<void> => {
+    if (!kickDiagnostic) return;
+
+    const payload = [
+      `Código SL: ${kickDiagnostic.diagnosticCode}`,
+      `Horário: ${kickDiagnostic.attemptTime}`,
+      `Versão: v${BUILD_INFO.version}`,
+      `Commit: ${BUILD_INFO.commitShort}`
+    ].join('\n');
+
+    await navigator.clipboard.writeText(payload);
+    setCopiedAll(true);
+    setTimeout(() => setCopiedAll(false), 2000);
+  };
+
   return (
     <AuthLayout title="Entrar no StreamLurk" subtitle="Comunidade privada de streamers da Kick">
       <div className="space-y-4">
@@ -111,7 +127,7 @@ export function LoginPage(): JSX.Element {
                 <p className="text-center text-[11px] text-red-200">
                   Codigo de diagnostico: <span className="font-semibold">{kickDiagnostic.diagnosticCode}</span>
                 </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                   <button
                     type="button"
                     onClick={() => void handleCopyDiagnostic()}
@@ -131,7 +147,14 @@ export function LoginPage(): JSX.Element {
                     onClick={() => void handleExportDiagnostic()}
                     className="w-full rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-100 transition-colors hover:border-red-300/45"
                   >
-                    {exportedDiagnostic ? 'Pacote exportado' : '📦 Exportar diagnóstico'}
+                    {exportedDiagnostic ? 'Pacote exportado' : '📦 Enviar diagnóstico'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAll()}
+                    className="w-full rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-100 transition-colors hover:border-red-300/45"
+                  >
+                    {copiedAll ? 'Dados copiados' : '📋 Copiar tudo para área de transferência'}
                   </button>
                 </div>
               </>

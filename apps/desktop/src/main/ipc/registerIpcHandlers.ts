@@ -223,6 +223,7 @@ export function registerIpcHandlers({ getWindow, services, liveManager, rotation
     services.auth.onOAuthError((message) =>
       send(IpcChannel.AuthOAuthError, {
         message,
+        attemptTime: new Date().toISOString(),
         correlationId: 'N/A',
         diagnosticCode: 'N/A',
         diagnosticFilePath: null,

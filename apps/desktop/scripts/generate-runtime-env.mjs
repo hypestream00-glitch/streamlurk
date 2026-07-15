@@ -22,7 +22,10 @@ const RUNTIME_KEYS = [
   'APP_PROTOCOL',
   'API_URL',
   'WS_URL',
-  'STREAMLURK_BOOTSTRAP_ADMIN_USERNAMES'
+  'STREAMLURK_BOOTSTRAP_ADMIN_USERNAMES',
+  'STREAMLURK_BUILD_COMMIT',
+  'STREAMLURK_BUILD_ENV',
+  'STREAMLURK_BACKEND_VERSION'
 ];
 
 const parsed = existsSync(envPath)
@@ -49,7 +52,15 @@ const buildInfo = {
 
 const runtimeEnv = Object.fromEntries(
   RUNTIME_KEYS.map((key) => {
-    const value = parsed[key] ?? process.env[key] ?? '';
+    const defaultValue =
+      key === 'STREAMLURK_BUILD_COMMIT'
+        ? buildInfo.commitShort
+        : key === 'STREAMLURK_BUILD_ENV'
+          ? buildInfo.environment
+          : key === 'STREAMLURK_BACKEND_VERSION'
+            ? buildInfo.backendVersion
+            : '';
+    const value = parsed[key] ?? process.env[key] ?? defaultValue;
     return [key, value];
   })
 );
