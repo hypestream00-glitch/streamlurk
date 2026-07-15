@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 
 import { app, powerMonitor } from 'electron';
 import electronUpdater from 'electron-updater';
@@ -36,6 +38,13 @@ interface PersistedUpdaterState {
 interface AutoUpdateServiceOptions {
   prepareForUpdateRestart: () => Promise<void>;
   isCriticalOperationInProgress: () => boolean;
+}
+
+interface UpdaterProcessInfo {
+  pid: number;
+  name: string;
+  executablePath: string | null;
+  commandLine: string | null;
 }
 
 const DEFAULT_PERSISTED_STATE: PersistedUpdaterState = {
@@ -105,6 +114,7 @@ export class AutoUpdateService {
   private readonly updatePolicyUrl: string | null;
   private readonly stateFilePath: string;
   private readonly updaterLogPath: string;
+  private readonly execFileAsync = promisify(execFile);
 
   private state: UpdateState;
   private checkTimer: ReturnType<typeof setInterval> | null = null;
@@ -426,6 +436,7 @@ export class AutoUpdateService {
     });
 
     try {
+      await this.prepareInstallerEnvironment();
       await this.log(`[UPDATER] Preparando reinício (${reason}).`);
       await this.options.prepareForUpdateRestart();
       await this.log('[UPDATER] quitAndInstall chamado.');
@@ -436,6 +447,18 @@ export class AutoUpdateService {
       this.isInstalling = false;
 
       const message = error instanceof Error ? error.message : String(error);
+      const blockingProcessError = message.startsWith('UPDATER_BLOCKING_PROCESS:');
+      if (blockingProcessError) {
+        const details = message.replace('UPDATER_BLOCKING_PROCESS:', '').trim();
+        this.patchState({
+          status: 'ERROR',
+          message: `Não foi possível concluir a atualização porque o processo ainda está em uso: ${details}. Feche o aplicativo e tente novamente.`,
+          checkedAt: new Date().toISOString(),
+          lastError: message
+        });
+        return;
+      }
+
       if (message.includes('No update filepath provided')) {
         this.persisted = {
           updatePending: false,
@@ -562,6 +585,94 @@ export class AutoUpdateService {
 
   private async ensureLogDirectory(): Promise<void> {
     await mkdir(join(app.getPath('userData'), 'logs'), { recursive: true });
+  }
+
+  private async listUpdaterRelatedProcesses(): Promise<UpdaterProcessInfo[]> {
+    if (process.platform !== 'win32') {
+      return [];
+    }
+
+    const command = [
+      '$ErrorActionPreference = "SilentlyContinue"',
+      '$items = Get-CimInstance Win32_Process | Where-Object {',
+      '  ($_.Name -eq "StreamLurk.exe") -or',
+      '  (($_.Name -eq "Update.exe") -and (($_.ExecutablePath -like "*@streamlurkdesktop*") -or ($_.CommandLine -like "*@streamlurkdesktop*"))) -or',
+      '  ($_.ExecutablePath -like "*@streamlurkdesktop*") -or',
+      '  ($_.CommandLine -like "*@streamlurkdesktop*")',
+      '}',
+      '$items | Select-Object @{n="pid";e={[int]$_.ProcessId}}, @{n="name";e={$_.Name}}, @{n="executablePath";e={$_.ExecutablePath}}, @{n="commandLine";e={$_.CommandLine}} | ConvertTo-Json -Compress'
+    ].join('; ');
+
+    try {
+      const result = await this.execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command]);
+      const raw = String(result.stdout ?? '').trim();
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as UpdaterProcessInfo | UpdaterProcessInfo[];
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      return list.filter((item) => Number.isFinite(item.pid) && item.pid > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private async killProcessTree(pid: number): Promise<{ success: boolean; code: number | null; stderr: string }> {
+    if (process.platform !== 'win32') {
+      return { success: true, code: 0, stderr: '' };
+    }
+
+    try {
+      await this.execFileAsync('taskkill.exe', ['/PID', String(pid), '/T', '/F']);
+      return { success: true, code: 0, stderr: '' };
+    } catch (error) {
+      const err = error as { code?: number; stderr?: string };
+      return {
+        success: false,
+        code: typeof err.code === 'number' ? err.code : null,
+        stderr: String(err.stderr ?? '')
+      };
+    }
+  }
+
+  private async waitForProcessesToExit(timeoutMs: number): Promise<UpdaterProcessInfo[]> {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      const running = await this.listUpdaterRelatedProcesses();
+      const blocking = running.filter((proc) => proc.pid !== process.pid);
+      if (blocking.length === 0) {
+        await this.log(`[UPDATER] wait-for-exit sucesso em ${Date.now() - startedAt}ms`);
+        return [];
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
+    const finalList = await this.listUpdaterRelatedProcesses();
+    return finalList.filter((proc) => proc.pid !== process.pid);
+  }
+
+  private async prepareInstallerEnvironment(): Promise<void> {
+    await this.log('[UPDATER] etapa=process-scan inicio');
+    const running = await this.listUpdaterRelatedProcesses();
+    const blocking = running.filter((proc) => proc.pid !== process.pid);
+
+    for (const proc of running) {
+      await this.log(`[UPDATER] processo encontrado pid=${proc.pid} nome=${proc.name} path=${proc.executablePath ?? 'N/A'}`);
+    }
+
+    for (const proc of blocking) {
+      await this.log(`[UPDATER] encerrando pid=${proc.pid} nome=${proc.name}`);
+      const result = await this.killProcessTree(proc.pid);
+      await this.log(`[UPDATER] encerramento pid=${proc.pid} sucesso=${String(result.success)} code=${String(result.code ?? 'null')} stderr=${result.stderr.replace(/\r?\n/g, ' ').slice(0, 400)}`);
+    }
+
+    const stillBlocking = await this.waitForProcessesToExit(20_000);
+    if (stillBlocking.length > 0) {
+      const details = stillBlocking.map((proc) => `${proc.name}(${proc.pid})`).join(', ');
+      await this.log(`[UPDATER] etapa=process-scan falha bloqueando=${details}`);
+      throw new Error(`UPDATER_BLOCKING_PROCESS:${details}`);
+    }
+
+    await this.log('[UPDATER] etapa=process-scan concluida');
   }
 
   private async log(message: string): Promise<void> {
