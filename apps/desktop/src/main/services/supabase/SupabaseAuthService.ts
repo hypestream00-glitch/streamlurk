@@ -303,7 +303,7 @@ export class SupabaseAuthService implements IAuthService {
         diagnosticFilePath: diagnostic.diagnosticFilePath
       });
 
-      const safeMessage = `O login não pôde ser concluído.\nCódigo de diagnóstico: ${diagnostic.diagnosticCode}`;
+      const safeMessage = 'Não foi possível concluir o login.';
       const payload: KickOAuthErrorPayload = {
         ...diagnostic,
         message: safeMessage
@@ -606,6 +606,30 @@ export class SupabaseAuthService implements IAuthService {
     return path.join(app.getPath('logs'), 'kick-oauth-diagnostics.ndjson');
   }
 
+  private getDiagnosticsSequenceFilePath(): string {
+    return path.join(app.getPath('userData'), 'kick-oauth-diagnostic-seq.txt');
+  }
+
+  private async nextDiagnosticCode(): Promise<string> {
+    const sequencePath = this.getDiagnosticsSequenceFilePath();
+    await mkdir(path.dirname(sequencePath), { recursive: true });
+
+    let current = 0;
+    try {
+      const raw = await readFile(sequencePath, 'utf8');
+      const parsed = Number.parseInt(raw.trim(), 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        current = parsed;
+      }
+    } catch {
+      current = 0;
+    }
+
+    const next = (current + 1) % 1_000_000;
+    await writeFile(sequencePath, String(next), 'utf8');
+    return `SL-${String(next).padStart(6, '0')}`;
+  }
+
   private mask(value: string | null | undefined, keep = 6): string | null {
     if (!value) return null;
     if (value.length <= keep * 2) return `${value.slice(0, 2)}***${value.slice(-2)}`;
@@ -631,29 +655,75 @@ export class SupabaseAuthService implements IAuthService {
 
   private async persistKickDiagnostic(error: SerializedAuthError): Promise<Omit<KickOAuthErrorPayload, 'message'>> {
     const correlationId = randomUUID();
-    const diagnosticCode = correlationId.replace(/-/g, '').slice(0, 10).toUpperCase();
+    const diagnosticCode = await this.nextDiagnosticCode();
     const nowIso = new Date().toISOString();
 
     const details = (error.details && typeof error.details === 'object' ? error.details as Record<string, unknown> : null) ?? null;
     const endpoint = typeof details?.endpoint === 'string' ? details.endpoint : null;
+    const method = typeof details?.method === 'string' ? details.method : null;
     const status = typeof error.status === 'number' ? error.status : null;
     const stage = typeof error.code === 'string' ? error.code : 'KICK_AUTH_UNKNOWN_STAGE';
+    const responseHeaders =
+      details && typeof details.responseHeaders === 'object' && details.responseHeaders !== null
+        ? (details.responseHeaders as Record<string, unknown>)
+        : null;
+    const requestId =
+      (typeof responseHeaders?.['x-request-id'] === 'string' ? responseHeaders['x-request-id'] : null) ??
+      (typeof responseHeaders?.['x-kick-request-id'] === 'string' ? responseHeaders['x-kick-request-id'] : null) ??
+      (typeof responseHeaders?.['cf-ray'] === 'string' ? responseHeaders['cf-ray'] : null);
+
+    const pendingPath = path.join(app.getPath('userData'), 'kick-oauth-pending.json');
+    let pending: Record<string, unknown> | null = null;
+    try {
+      const rawPending = await readFile(pendingPath, 'utf8');
+      pending = JSON.parse(rawPending) as Record<string, unknown>;
+    } catch {
+      pending = null;
+    }
+
     const redirectUri =
       (details?.request && typeof details.request === 'object' && typeof (details.request as Record<string, unknown>).redirect_uri === 'string'
         ? (details.request as Record<string, unknown>).redirect_uri as string
         : null) ??
+      (typeof pending?.redirectUri === 'string' ? pending.redirectUri : null) ??
       process.env.KICK_REDIRECT_URI ??
       (await this.readRuntimeEnvValue('KICK_REDIRECT_URI'));
 
     const stateRaw =
       (details?.request && typeof details.request === 'object' && typeof (details.request as Record<string, unknown>).state === 'string'
         ? (details.request as Record<string, unknown>).state as string
-        : null) ?? null;
+        : null) ??
+      (typeof pending?.state === 'string' ? pending.state : null) ??
+      null;
+
+    const codeChallengeRaw =
+      (details?.request && typeof details.request === 'object' && typeof (details.request as Record<string, unknown>).code_challenge === 'string'
+        ? (details.request as Record<string, unknown>).code_challenge as string
+        : null) ??
+      (typeof pending?.codeChallenge === 'string' ? pending.codeChallenge : null) ??
+      null;
 
     const pkceRaw =
       (details?.request && typeof details.request === 'object' && typeof (details.request as Record<string, unknown>).code_verifier === 'string'
         ? (details.request as Record<string, unknown>).code_verifier as string
-        : null) ?? null;
+        : null) ??
+      (typeof pending?.codeVerifier === 'string' ? pending.codeVerifier : null) ??
+      null;
+
+    const requestMasked =
+      details && 'request' in details && typeof details.request === 'object' && details.request !== null
+        ? ({ ...(details.request as Record<string, unknown>) } as Record<string, unknown>)
+        : {};
+
+    if (requestMasked.client_id && typeof requestMasked.client_id === 'string') {
+      requestMasked.client_id = this.mask(requestMasked.client_id);
+    }
+    requestMasked.grant_type = typeof requestMasked.grant_type === 'string' ? requestMasked.grant_type : 'authorization_code';
+    requestMasked.redirect_uri = redirectUri;
+    requestMasked.state = this.mask(stateRaw);
+    requestMasked.code_challenge = this.mask(codeChallengeRaw);
+    requestMasked.code_verifier = this.mask(pkceRaw);
+    requestMasked.content_type = 'application/x-www-form-urlencoded';
 
     const payload = {
       time: nowIso,
@@ -662,13 +732,12 @@ export class SupabaseAuthService implements IAuthService {
       diagnosticCode,
       stage,
       endpoint,
-      method:
-        details && typeof details.method === 'string'
-          ? details.method
-          : null,
+      method,
       status,
+      requestId,
       redirectUri,
       state: this.mask(stateRaw),
+      codeChallenge: this.mask(codeChallengeRaw),
       pkce: {
         verifierHash12: this.toHashPreview(pkceRaw),
         verifierMasked: this.mask(pkceRaw)
@@ -681,14 +750,8 @@ export class SupabaseAuthService implements IAuthService {
             ? details.body
             : null
       },
-      responseHeaders:
-        details && 'responseHeaders' in details
-          ? details.responseHeaders
-          : null,
-      requestMasked:
-        details && 'request' in details
-          ? details.request
-          : null,
+      responseHeaders: responseHeaders,
+      requestMasked,
       stackTrace: error.stack ?? null
     };
 
@@ -702,9 +765,12 @@ export class SupabaseAuthService implements IAuthService {
       diagnosticFilePath: filePath,
       stage,
       endpoint,
+      method,
       status,
+      requestId,
       redirectUri,
       statePreview: this.mask(stateRaw),
+      codeChallengePreview: this.mask(codeChallengeRaw),
       pkcePreview: this.toHashPreview(pkceRaw),
       error: typeof error.code === 'string' ? error.code : null,
       errorDescription: error.message

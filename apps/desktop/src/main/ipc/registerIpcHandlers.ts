@@ -220,9 +220,12 @@ export function registerIpcHandlers({ getWindow, services, liveManager, rotation
         diagnosticFilePath: null,
         stage: 'AUTH_ERROR',
         endpoint: null,
+        method: null,
         status: null,
+        requestId: null,
         redirectUri: null,
         statePreview: null,
+        codeChallengePreview: null,
         pkcePreview: null,
         error: null,
         errorDescription: message

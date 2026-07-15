@@ -40,9 +40,12 @@ export interface KickOAuthErrorPayload {
   diagnosticFilePath: string | null;
   stage: string;
   endpoint: string | null;
+  method: string | null;
   status: number | null;
+  requestId: string | null;
   redirectUri: string | null;
   statePreview: string | null;
+  codeChallengePreview: string | null;
   pkcePreview: string | null;
   error: string | null;
   errorDescription: string | null;
