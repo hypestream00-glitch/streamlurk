@@ -88,6 +88,17 @@ function readErrorMessage(error: unknown, fallback: string): string {
 
 function toFriendlyKickAuthMessage(error: unknown): string {
   const message = readErrorMessage(error, 'Não foi possível concluir o login com a Kick.');
+  const lower = message.toLowerCase();
+
+  if (
+    lower.includes('kickapierror') ||
+    lower.includes('kick_http_error') ||
+    lower.includes('erro http 400') ||
+    lower.includes('http 400')
+  ) {
+    return 'Não foi possível concluir o login com a Kick.';
+  }
+
   if (message.includes('STATE_NOT_FOUND') || message.includes('OAUTH_STATE_INVALID')) {
     return 'A sessão de login expirou. Clique em "Redefinir sessão de login" e tente novamente.';
   }

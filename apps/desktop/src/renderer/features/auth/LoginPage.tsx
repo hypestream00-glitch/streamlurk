@@ -222,7 +222,11 @@ export function LoginPage(): JSX.Element {
         )}
       </div>
       <div className="pt-2 text-center text-[11px] text-neutral-600">
-        v{BUILD_INFO.version} • {BUILD_INFO.commitShort} • {BUILD_INFO.environment} • {BUILD_INFO.backendVersion}
+        <p>Versão: v{BUILD_INFO.version}</p>
+        <p>Commit: {BUILD_INFO.commitShort}</p>
+        <p>Build: {BUILD_INFO.builtAt}</p>
+        <p>Backend: {BUILD_INFO.backendVersion}</p>
+        <p>Ambiente: {BUILD_INFO.environment}</p>
       </div>
     </AuthLayout>
   );
