@@ -52,6 +52,12 @@ pnpm format      # Prettier
 pnpm build       # build de produção do app desktop
 ```
 
+## Auto update (electron-updater)
+
+Guia oficial de publicação para manter atualização automática funcionando:
+
+- [docs/AUTO_UPDATE_RELEASE_PROCESS.md](docs/AUTO_UPDATE_RELEASE_PROCESS.md)
+
 ## O que este módulo entrega
 
 - Monorepo pnpm (`apps/*`, `packages/*`) com TypeScript estrito compartilhado.

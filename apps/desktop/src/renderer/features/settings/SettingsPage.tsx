@@ -34,6 +34,7 @@ export function SettingsPage(): JSX.Element {
   const applyQualityToOpenSlots = useLivesStore((state) => state.applyQualityToOpenSlots);
   const updateState = useUpdateStore((state) => state.state);
   const checkUpdates = useUpdateStore((state) => state.check);
+  const checkedAt = updateState?.checkedAt ? new Date(updateState.checkedAt).toLocaleString('pt-BR') : 'Nunca';
 
   return (
     <div className="animate-fadeIn space-y-6">
@@ -171,7 +172,11 @@ export function SettingsPage(): JSX.Element {
 
             <div className="rounded-3xl border border-white/10 bg-black/10 p-4">
               <p className="text-sm font-semibold text-white">Auto update</p>
-              <p className="mt-2 text-sm text-slate-300">{updateState?.message ?? 'Pronto para verificar releases do GitHub.'}</p>
+              <div className="mt-2 grid gap-2 text-sm text-slate-300">
+                <p>Versão atual: <span className="font-semibold text-white">{updateState?.currentVersion ?? '--'}</span></p>
+                <p>Última verificação: <span className="font-semibold text-white">{checkedAt}</span></p>
+                <p>{updateState?.message ?? 'Canal oficial: GitHub Releases (electron-updater).'}</p>
+              </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 <button type="button" onClick={() => void checkUpdates()} className="action-chip">
                   <AppIcon name="update" className="h-4 w-4" />

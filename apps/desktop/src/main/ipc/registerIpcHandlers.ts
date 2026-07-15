@@ -658,6 +658,7 @@ export function registerIpcHandlers({ getWindow, services, liveManager, rotation
 
   ipcMain.handle(IpcChannel.UpdaterGetState, () => autoUpdateService.getState());
   ipcMain.handle(IpcChannel.UpdaterCheck, () => autoUpdateService.checkForUpdates('manual'));
+  ipcMain.handle(IpcChannel.UpdaterDownload, () => autoUpdateService.downloadUpdate());
   ipcMain.handle(IpcChannel.UpdaterInstall, () => autoUpdateService.installDownloadedUpdate('before-quit'));
 
   autoUpdateService.onStateChange((state) => send(IpcChannel.UpdatesStateChanged, state));

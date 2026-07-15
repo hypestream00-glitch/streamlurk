@@ -4,13 +4,24 @@ import type { UpdateState } from '@streamlurk/shared';
 import { useToastStore } from './toastStore';
 
 const LAST_SEEN_VERSION_KEY = 'streamlurk:last-seen-version';
+const UPDATE_SNOOZE_KEY = 'streamlurk:update-snooze';
 const UPDATER_BOOT_TIMEOUT_MS = 5_000;
+const UPDATE_REMIND_LATER_MS = 6 * 60 * 60 * 1000;
+
+interface UpdateSnoozeState {
+  version: string;
+  until: number;
+}
 
 interface UpdateStore {
   state: UpdateState | null;
   hasBootstrapped: boolean;
+  showPrompt: boolean;
   bootstrap: () => Promise<void>;
   check: () => Promise<void>;
+  startUpdateNow: () => Promise<void>;
+  remindLater: () => void;
+  dismissPrompt: () => void;
 }
 
 const notifiedKeys = new Set<string>();
@@ -27,29 +38,49 @@ function notifyOnce(key: string, callback: () => void): void {
 function notifyState(next: UpdateState): void {
   const toastStore = useToastStore.getState();
 
-  if (next.status === 'CHECKING') {
-    notifyOnce(`checking:${next.checkedAt ?? 'unknown'}`, () => {
-      toastStore.info('Atualizações', 'Verificando atualizações...');
-    });
-  }
-
-  if (next.status === 'UPDATE_AVAILABLE' && next.latestVersion) {
-    notifyOnce(`available:${next.latestVersion}`, () => {
-      toastStore.info('Nova versão disponível', `Versão ${next.latestVersion} encontrada.`);
-    });
-  }
-
-  if (next.status === 'READY_ON_QUIT') {
-    notifyOnce(`ready-on-quit:${next.latestVersion ?? 'unknown'}`, () => {
-      toastStore.success('Atualização pronta', 'Feche e abra o StreamLurk para concluir.');
-    });
-  }
-
   if (next.status === 'ERROR' && next.message) {
     notifyOnce(`error:${next.lastError ?? next.message}`, () => {
       toastStore.error('Falha ao atualizar', next.message ?? 'Não foi possível atualizar agora.');
     });
   }
+}
+
+function readSnoozeState(): UpdateSnoozeState | null {
+  try {
+    const raw = localStorage.getItem(UPDATE_SNOOZE_KEY);
+    if (!raw) {
+      return null;
+    }
+
+    const parsed = JSON.parse(raw) as Partial<UpdateSnoozeState>;
+    if (!parsed.version || typeof parsed.until !== 'number') {
+      return null;
+    }
+
+    return {
+      version: parsed.version,
+      until: parsed.until
+    };
+  } catch {
+    return null;
+  }
+}
+
+function shouldShowPromptForVersion(version: string | null): boolean {
+  if (!version) {
+    return false;
+  }
+
+  const snooze = readSnoozeState();
+  if (!snooze) {
+    return true;
+  }
+
+  if (snooze.version !== version) {
+    return true;
+  }
+
+  return Date.now() > snooze.until;
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -71,6 +102,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
   state: null,
   hasBootstrapped: false,
+  showPrompt: false,
 
   bootstrap: async () => {
     if (get().hasBootstrapped) return;
@@ -84,7 +116,10 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       console.error('[BOOT] Updater bootstrap timeout/error', error);
     }
 
-    set({ state, hasBootstrapped: true });
+    const shouldShowPrompt =
+      state?.status === 'UPDATE_AVAILABLE' && shouldShowPromptForVersion(state.latestVersion);
+
+    set({ state, hasBootstrapped: true, showPrompt: shouldShowPrompt });
 
     const currentVersion = state?.currentVersion ?? null;
     const lastSeenVersion = localStorage.getItem(LAST_SEEN_VERSION_KEY);
@@ -96,12 +131,18 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     }
 
     window.streamlurkUpdater.onUpdaterStateChanged((nextState) => {
-      set({ state: nextState });
+      const promptVisible =
+        nextState.status === 'DOWNLOADING' ||
+        nextState.status === 'INSTALLING' ||
+        (nextState.status === 'UPDATE_AVAILABLE' && shouldShowPromptForVersion(nextState.latestVersion));
+
+      set({ state: nextState, showPrompt: promptVisible });
       notifyState(nextState);
     });
 
     window.streamlurkUpdater.onUpdaterProgress((progress) => {
       set((current) => ({
+        showPrompt: true,
         state: current.state
           ? {
               ...current.state,
@@ -117,17 +158,38 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       void window.streamlurk.updates.check().then((nextState) => set({ state: nextState }));
     };
     window.addEventListener('online', onlineListener);
-
-    try {
-      const checkedState = await withTimeout(window.streamlurk.updates.check(), UPDATER_BOOT_TIMEOUT_MS, 'UPDATER_CHECK');
-      set({ state: checkedState });
-    } catch (error) {
-      console.error('[BOOT] Updater check timeout/error', error);
-    }
   },
 
   check: async () => {
     const state = await window.streamlurk.updates.check();
-    set({ state });
+    const showPrompt = state.status === 'UPDATE_AVAILABLE' && shouldShowPromptForVersion(state.latestVersion);
+    set({ state, showPrompt });
+  },
+
+  startUpdateNow: async () => {
+    const state = await window.streamlurk.updates.download();
+    set({ state, showPrompt: true });
+  },
+
+  remindLater: () => {
+    const latestVersion = get().state?.latestVersion;
+    if (!latestVersion) {
+      set({ showPrompt: false });
+      return;
+    }
+
+    const snoozeState: UpdateSnoozeState = {
+      version: latestVersion,
+      until: Date.now() + UPDATE_REMIND_LATER_MS
+    };
+
+    localStorage.setItem(UPDATE_SNOOZE_KEY, JSON.stringify(snoozeState));
+    set({ showPrompt: false });
+
+    useToastStore.getState().info('Atualização adiada', 'Vamos lembrar você novamente mais tarde.');
+  },
+
+  dismissPrompt: () => {
+    set({ showPrompt: false });
   }
 }));

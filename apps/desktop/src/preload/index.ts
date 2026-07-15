@@ -257,7 +257,7 @@ const api = {
   updates: {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke(IpcChannel.UpdaterGetState),
     check: (): Promise<UpdateState> => ipcRenderer.invoke(IpcChannel.UpdaterCheck),
-    download: (): Promise<UpdateState> => ipcRenderer.invoke(IpcChannel.UpdaterCheck),
+    download: (): Promise<UpdateState> => ipcRenderer.invoke(IpcChannel.UpdaterDownload),
     quitAndInstall: (): Promise<void> => ipcRenderer.invoke(IpcChannel.UpdaterInstall),
     onStateChanged: (callback: (state: UpdateState) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, state: UpdateState): void => callback(state);

@@ -114,6 +114,7 @@ export class AutoUpdateService {
   private isInstalling = false;
   private isChecking = false;
   private isQuittingForInstall = false;
+  private isDownloadRequestedByUser = false;
 
   constructor(options: AutoUpdateServiceOptions) {
     this.options = options;
@@ -170,7 +171,7 @@ export class AutoUpdateService {
     }
 
     autoUpdater.logger = null;
-    autoUpdater.autoDownload = true;
+    autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = AUTO_INSTALL_UPDATE_ENABLED;
     autoUpdater.allowPrerelease = false;
     autoUpdater.allowDowngrade = false;
@@ -236,7 +237,7 @@ export class AutoUpdateService {
       this.patchState({
         status: 'UPDATE_AVAILABLE',
         latestVersion: info.version,
-        message: 'Nova atualização disponível. Baixando em segundo plano...',
+        message: 'Existe uma nova versão do StreamLurk disponível.',
         progress: null,
         updatePending: false,
         lastError: null
@@ -253,7 +254,7 @@ export class AutoUpdateService {
         checkedAt: new Date().toISOString(),
         message: mandatory
           ? 'Versão mínima obrigatória não disponível no servidor de update. Tente novamente.'
-          : 'Você já está usando a versão mais recente.',
+          : null,
         isMandatory: mandatory,
         blockUsage,
         progress: null,
@@ -270,7 +271,9 @@ export class AutoUpdateService {
         total: progress.total
       };
 
-      void this.log(`[UPDATER] Download: ${Math.round(payload.percent)}%`);
+      void this.log(
+        `[UPDATER] Download: ${Math.round(payload.percent)}% @ ${Math.round(payload.bytesPerSecond / 1024)} KB/s`
+      );
 
       this.patchState({
         status: 'DOWNLOADING',
@@ -286,6 +289,7 @@ export class AutoUpdateService {
 
     autoUpdater.on('update-downloaded', (info) => {
       void this.log('[UPDATER] Atualização baixada');
+      void this.log('[UPDATER] Integridade do pacote validada pelo electron-updater (sha512/latest.yml).');
       this.persisted = {
         updatePending: true,
         latestVersion: info.version,
@@ -296,7 +300,7 @@ export class AutoUpdateService {
       this.patchState({
         status: 'READY_ON_QUIT',
         latestVersion: info.version,
-        message: 'Atualização pronta. Feche e abra o StreamLurk para concluir.',
+        message: 'Atualização pronta. Reiniciando para instalar...',
         progress: {
           percent: 100,
           bytesPerSecond: 0,
@@ -306,14 +310,16 @@ export class AutoUpdateService {
         updatePending: true
       });
 
-      // Se não houver operação crítica em andamento, aplica a atualização logo
-      // após o download para que os usuários não precisem caçar link/manual.
-      if (AUTO_INSTALL_UPDATE_ENABLED && !this.options.isCriticalOperationInProgress()) {
+      // Só instala automaticamente após consentimento explícito do usuário.
+      if (this.isDownloadRequestedByUser || AUTO_INSTALL_UPDATE_ENABLED) {
         void this.installDownloadedUpdate('auto');
       }
+
+      this.isDownloadRequestedByUser = false;
     });
 
     autoUpdater.on('error', (error) => {
+      this.isDownloadRequestedByUser = false;
       this.setError(error, 'Falha no processo de atualização.');
     });
   }
@@ -349,6 +355,46 @@ export class AutoUpdateService {
       this.setError(error, 'Falha ao verificar atualizações.');
     } finally {
       this.isChecking = false;
+    }
+
+    return this.state;
+  }
+
+  async downloadUpdate(): Promise<UpdateState> {
+    if (!this.providerConfigured || !app.isPackaged) {
+      return this.state;
+    }
+
+    if (this.isInstalling || this.state.status === 'DOWNLOADING') {
+      return this.state;
+    }
+
+    if (this.state.status !== 'UPDATE_AVAILABLE') {
+      await this.checkForUpdates('manual');
+      if (this.state.status !== 'UPDATE_AVAILABLE') {
+        return this.state;
+      }
+    }
+
+    this.isDownloadRequestedByUser = true;
+    this.patchState({
+      status: 'DOWNLOADING',
+      message: 'Iniciando download da atualização...',
+      progress: {
+        percent: 0,
+        bytesPerSecond: 0,
+        transferred: 0,
+        total: 0
+      },
+      lastError: null
+    });
+
+    try {
+      await this.log('[UPDATER] Download iniciado por ação do usuário.');
+      await autoUpdater.downloadUpdate();
+    } catch (error) {
+      this.isDownloadRequestedByUser = false;
+      this.setError(error, 'Falha ao baixar atualização.');
     }
 
     return this.state;

@@ -84,14 +84,12 @@ export function TopBar(): JSX.Element {
     updateState?.status === 'CHECKING'
       ? 'Verificando atualizações...'
       : updateState?.status === 'UPDATE_AVAILABLE'
-        ? 'Nova atualização disponível. Baixando em segundo plano...'
+        ? 'Nova atualização disponível.'
         : updateState?.status === 'DOWNLOADING'
           ? `Baixando atualização: ${Math.round(updateState?.progress?.percent ?? 0)}%`
           : updateState?.status === 'READY_ON_QUIT'
             ? 'Atualização pronta. Feche e abra o StreamLurk para concluir.'
-              : updateState?.status === 'UP_TO_DATE'
-                ? 'Você já está na versão mais recente.'
-                : null;
+              : null;
 
   return (
     <header className="topbar-compact minimal-panel mb-1.5 flex flex-col gap-1.5 p-2">

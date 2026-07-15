@@ -106,6 +106,7 @@ export const IpcChannel = {
 
   UpdaterGetState: 'updater:get-state',
   UpdaterCheck: 'updater:check',
+  UpdaterDownload: 'updater:download',
   UpdaterInstall: 'updater:install',
   UpdaterStateChanged: 'updater:state-changed',
   UpdaterProgress: 'updater:progress',

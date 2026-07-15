@@ -1,5 +1,32 @@
 # Changelog
 
+## v1.0.2 - 2026-07-15
+
+Atualização focada em auto update completo via GitHub Releases, sem necessidade de download manual pelo usuário.
+
+### Auto update completo
+
+- `electron-updater` configurado com GitHub Releases como provedor oficial.
+- Verificação silenciosa de atualização no startup.
+- Nova janela de atualização com CTA explícito:
+	- `Atualizar agora`
+	- `Lembrar depois`
+- Download iniciado apenas por consentimento do usuário.
+- Progresso em tempo real com porcentagem, velocidade e bytes transferidos.
+- Instalação automática e reinício automático após download concluído.
+- Fluxo sem mensagem quando não há atualização disponível.
+- Erros de atualização mantidos em log sem interromper o funcionamento do app.
+
+### UX e operação
+
+- Painel de configurações atualizado com:
+	- Versão atual
+	- Última verificação
+	- Botão `Verificar atualizações`
+- Novo item de menu nativo:
+	- `Ajuda -> Verificar atualizações`
+- Documentação oficial de release para auto update em `docs/AUTO_UPDATE_RELEASE_PROCESS.md`.
+
 ## v1.0.1 - 2026-07-15
 
 Hotfix de estabilidade focado exclusivamente em eliminar encerramentos intermitentes do renderer.

@@ -6,6 +6,7 @@ import { SplashScreen } from './app/SplashScreen';
 import { ToastViewport } from './components/ui/ToastViewport';
 import { BlockedAccountPage } from './features/auth/BlockedAccountPage';
 import { PendingApprovalPage } from './features/auth/PendingApprovalPage';
+import { UpdateAvailableModal } from './features/updates/UpdateAvailableModal';
 import { useAuthStore } from './store/authStore';
 import { usePreferencesStore } from './store/preferencesStore';
 import { useUpdateStore } from './store/updateStore';
@@ -113,6 +114,7 @@ export function App(): JSX.Element {
         </div>
       ) : null}
       {content}
+      <UpdateAvailableModal />
       <ToastViewport />
     </>
   );

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { appendFile, mkdir } from 'node:fs/promises';
 
-import { app, BrowserWindow, dialog } from 'electron';
+import { Menu, app, BrowserWindow, dialog } from 'electron';
 
 import { registerIpcHandlers } from './ipc/registerIpcHandlers';
 import {
@@ -392,6 +392,43 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
     });
   };
 
+  const buildApplicationMenu = (): void => {
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        role: 'fileMenu'
+      },
+      {
+        role: 'editMenu'
+      },
+      {
+        role: 'viewMenu'
+      },
+      {
+        role: 'windowMenu'
+      },
+      {
+        label: 'Ajuda',
+        submenu: [
+          {
+            label: 'Verificar atualizações',
+            click: () => {
+              void autoUpdateService?.checkForUpdates('manual');
+            }
+          },
+          {
+            type: 'separator'
+          },
+          {
+            role: 'about',
+            label: 'Sobre o StreamLurk'
+          }
+        ]
+      }
+    ];
+
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  };
+
   const setupKickIpcSelfTest = (window: BrowserWindow): void => {
     const outputPath = process.env.STREAMLURK_SELFTEST_OUTPUT;
     if (process.env.STREAMLURK_SELFTEST_KICK_IPC !== '1' || !outputPath) {
@@ -451,6 +488,101 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
           await writeFile(outputPath, JSON.stringify(payload, null, 2), 'utf8');
           console.error('[SELFTEST] Kick IPC self-test failed', payload);
           app.quit();
+        });
+    });
+  };
+
+  const setupUpdaterSelfTest = (window: BrowserWindow): void => {
+    const outputPath = process.env.STREAMLURK_SELFTEST_OUTPUT;
+    if (process.env.STREAMLURK_SELFTEST_UPDATER !== '1' || !outputPath) {
+      return;
+    }
+
+    window.webContents.once('did-finish-load', () => {
+      void window.webContents
+        .executeJavaScript(`
+          (async () => {
+            try {
+              const api = window.streamlurk?.updates;
+              if (!api) {
+                return { ok: false, stage: 'bootstrap', message: 'window.streamlurk.updates indisponível' };
+              }
+
+              const waitFor = async (predicate, timeoutMs = 180000, intervalMs = 1200) => {
+                const started = Date.now();
+                while (Date.now() - started < timeoutMs) {
+                  const value = await predicate();
+                  if (value) {
+                    return value;
+                  }
+                  await new Promise((resolve) => setTimeout(resolve, intervalMs));
+                }
+                return null;
+              };
+
+              const before = await api.getState();
+              await api.check();
+
+              const available = await waitFor(async () => {
+                const state = await api.getState();
+                if (state.status === 'UPDATE_AVAILABLE') {
+                  return state;
+                }
+                return null;
+              });
+
+              if (!available) {
+                return {
+                  ok: false,
+                  stage: 'check',
+                  message: 'Nenhuma atualização disponível durante self-test.',
+                  before
+                };
+              }
+
+              await api.download();
+
+              const finalState = await waitFor(async () => {
+                const state = await api.getState();
+                if (state.status === 'DOWNLOADING' || state.status === 'INSTALLING' || state.status === 'READY_ON_QUIT') {
+                  return state;
+                }
+                return null;
+              });
+
+              return {
+                ok: Boolean(finalState),
+                stage: finalState ? 'download' : 'download-timeout',
+                before,
+                available,
+                finalState
+              };
+            } catch (error) {
+              return {
+                ok: false,
+                stage: 'exception',
+                message: error instanceof Error ? error.message : String(error)
+              };
+            }
+          })();
+        `)
+        .then(async (result) => {
+          const payload = {
+            ...result,
+            timestamp: new Date().toISOString()
+          };
+          await writeFile(outputPath, JSON.stringify(payload, null, 2), 'utf8');
+          console.warn('[SELFTEST] Updater result written to', outputPath, payload);
+        })
+        .catch(async (error) => {
+          const payload = {
+            ok: false,
+            stage: 'bridge-error',
+            message: error instanceof Error ? error.message : String(error),
+            timestamp: new Date().toISOString()
+          };
+          await writeFile(outputPath, JSON.stringify(payload, null, 2), 'utf8');
+          console.error('[SELFTEST] Updater self-test failed', payload);
         });
     });
   };
@@ -547,6 +679,7 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
         prepareForUpdateRestart,
         isCriticalOperationInProgress
       });
+      buildApplicationMenu();
 
       console.warn('[BOOT] Inicializando heartbeat');
       await appendBootLog('[BOOT] Inicializando heartbeat');
@@ -582,6 +715,7 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
       mainWindow = createAndAttachMainWindow();
       if (mainWindow) {
         setupKickIpcSelfTest(mainWindow);
+        setupUpdaterSelfTest(mainWindow);
       }
 
       // Windows/Linux: se o app abriu via deep link em cold start, a URL
