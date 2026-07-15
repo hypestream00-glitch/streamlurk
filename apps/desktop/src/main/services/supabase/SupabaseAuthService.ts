@@ -696,11 +696,20 @@ export class SupabaseAuthService implements IAuthService {
       (typeof pending?.state === 'string' ? pending.state : null) ??
       null;
 
+    const stateSegments = stateRaw ? stateRaw.split('.') : [];
+    const nonceRaw = stateSegments.length >= 2 ? stateSegments[1] ?? null : null;
+
     const codeChallengeRaw =
       (details?.request && typeof details.request === 'object' && typeof (details.request as Record<string, unknown>).code_challenge === 'string'
         ? (details.request as Record<string, unknown>).code_challenge as string
         : null) ??
       (typeof pending?.codeChallenge === 'string' ? pending.codeChallenge : null) ??
+      null;
+
+    const codeRaw =
+      (details?.request && typeof details.request === 'object' && typeof (details.request as Record<string, unknown>).code === 'string'
+        ? (details.request as Record<string, unknown>).code as string
+        : null) ??
       null;
 
     const pkceRaw =
@@ -719,8 +728,10 @@ export class SupabaseAuthService implements IAuthService {
       requestMasked.client_id = this.mask(requestMasked.client_id);
     }
     requestMasked.grant_type = typeof requestMasked.grant_type === 'string' ? requestMasked.grant_type : 'authorization_code';
+    requestMasked.code = this.mask(codeRaw);
     requestMasked.redirect_uri = redirectUri;
     requestMasked.state = this.mask(stateRaw);
+    requestMasked.nonce = this.mask(nonceRaw);
     requestMasked.code_challenge = this.mask(codeChallengeRaw);
     requestMasked.code_verifier = this.mask(pkceRaw);
     requestMasked.content_type = 'application/x-www-form-urlencoded';
@@ -737,6 +748,8 @@ export class SupabaseAuthService implements IAuthService {
       requestId,
       redirectUri,
       state: this.mask(stateRaw),
+      nonce: this.mask(nonceRaw),
+      code: this.mask(codeRaw),
       codeChallenge: this.mask(codeChallengeRaw),
       pkce: {
         verifierHash12: this.toHashPreview(pkceRaw),
