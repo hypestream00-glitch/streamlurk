@@ -62,6 +62,18 @@ type KickSignInFlowOptions = KickSignInOptions & {
 
 function readErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : '';
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { message?: string; error_description?: string; error?: string };
+      const candidate = parsed.message ?? parsed.error_description ?? parsed.error ?? '';
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        return candidate.trim();
+      }
+    } catch {
+      // segue fluxo normal
+    }
+  }
+
   const cleaned = raw
     .replace(/Error invoking remote method '[^']+':\s*/i, '')
     .replace(/^Error:\s*/i, '')
@@ -200,6 +212,11 @@ async function pollKickAttempt(attemptId: string): Promise<void> {
           });
           return;
         }
+      }
+
+      const diagnostic = await window.streamlurk.auth.getLastKickDiagnostic().catch(() => null);
+      if (diagnostic) {
+        useAuthStore.setState({ kickDiagnostic: diagnostic });
       }
 
       throw new Error(result.errorMessage || result.errorCode || 'KICK_LOGIN_FAILED');

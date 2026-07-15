@@ -7,6 +7,11 @@ import { FormField } from '../../components/ui/FormField';
 import { useAuthStore } from '../../store/authStore';
 import { useAuthViewStore } from '../../store/authViewStore';
 
+const LOGIN_BUILD_LABEL = 'v1.0.4-test.1';
+const LOGIN_COMMIT_LABEL = 'f771409';
+const LOGIN_ENV_LABEL = 'test';
+const LOGIN_BACKEND_LABEL = 'kick-token-exchange v2';
+
 
 export function LoginPage(): JSX.Element {
   const signIn = useAuthStore((state) => state.signIn);
@@ -219,6 +224,9 @@ export function LoginPage(): JSX.Element {
             </div>
           </form>
         )}
+      </div>
+      <div className="pt-2 text-center text-[11px] text-neutral-600">
+        {LOGIN_BUILD_LABEL} • {LOGIN_COMMIT_LABEL} • {LOGIN_ENV_LABEL} • {LOGIN_BACKEND_LABEL}
       </div>
     </AuthLayout>
   );
