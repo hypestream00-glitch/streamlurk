@@ -1,6 +1,6 @@
 param(
-  [string]$Installer = 'C:\Users\Administrador\Desktop\streamlurk\apps\desktop\dist\StreamLurk-0.1.102-x64.exe',
-  [int]$Cycles = 20
+  [string]$Installer = 'C:\Users\Administrador\Desktop\streamlurk\apps\desktop\dist\StreamLurk-1.0.0-x64.exe',
+  [int]$Cycles = 50
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,9 +36,31 @@ function Read-BootRaw([string]$Path) {
   return ''
 }
 
+function Get-CrashCounters([string]$Raw) {
+  return [ordered]@{
+    renderProcessGone = ([regex]::Matches($Raw, 'render-process-gone=')).Count
+    childProcessGone = ([regex]::Matches($Raw, 'child-process-gone=')).Count
+    gpuCrash = ([regex]::Matches($Raw, 'child-process-gone=GPU:crashed|gpu_process_host\.cc\(1007\)|GPU process exited unexpectedly')).Count
+    networkServiceCrash = ([regex]::Matches($Raw, 'Network service crashed|network\.mojom\.NetworkService')).Count
+    didFailLoad = ([regex]::Matches($Raw, 'did-fail-load=')).Count
+    preloadError = ([regex]::Matches($Raw, 'preload-error=')).Count
+  }
+}
+
+function Add-CrashCounters($Target, $Increment) {
+  $Target.renderProcessGone += [int]$Increment.renderProcessGone
+  $Target.childProcessGone += [int]$Increment.childProcessGone
+  $Target.gpuCrash += [int]$Increment.gpuCrash
+  $Target.networkServiceCrash += [int]$Increment.networkServiceCrash
+  $Target.didFailLoad += [int]$Increment.didFailLoad
+  $Target.preloadError += [int]$Increment.preloadError
+}
+
 function Has-CrashSignals([string]$Raw) {
   return ($Raw -match 'render-process-gone=crashed' -or
-    $Raw -match 'child-process-gone=GPU:crashed' -or
+    $Raw -match 'child-process-gone=' -or
+    $Raw -match 'gpu_process_host\.cc\(1007\)' -or
+    $Raw -match 'Network service crashed' -or
     $Raw -match 'did-fail-load=' -or
     $Raw -match 'preload-error=' -or
     $Raw -match 'startup error=')
@@ -50,7 +72,7 @@ $un = Join-Path $base 'Uninstall StreamLurk.exe'
 $userData = 'C:\Users\Administrador\AppData\Roaming\@streamlurk\desktop'
 $boot = Join-Path $userData 'logs\boot.log'
 $selftestOut = Join-Path $env:TEMP 'streamlurk-login-selftest.json'
-$summaryOut = Join-Path $env:TEMP 'streamlurk-20-cycles-summary.json'
+$summaryOut = Join-Path $env:TEMP 'streamlurk-50-cycles-summary.json'
 
 Stop-AppGracefully
 if (Test-Path $un) {
@@ -61,13 +83,36 @@ if (Test-Path $userData) {
 }
 
 $install = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru -Wait
+
 if (-not (Test-Path $exe)) {
-  throw 'Install failed: StreamLurk.exe not found.'
+  $resolvedExe = Get-ChildItem 'C:\Users\Administrador\AppData\Local\Programs' -Recurse -Filter 'StreamLurk.exe' -ErrorAction SilentlyContinue |
+    Select-Object -First 1 -ExpandProperty FullName
+
+  if ($resolvedExe) {
+    $exe = $resolvedExe
+    $base = Split-Path -Path $resolvedExe -Parent
+    $resolvedUninstaller = Join-Path $base 'Uninstall StreamLurk.exe'
+    if (Test-Path $resolvedUninstaller) {
+      $un = $resolvedUninstaller
+    }
+  }
+}
+
+if (-not (Test-Path $exe)) {
+  throw 'Install failed: StreamLurk.exe not found after installation scan.'
 }
 
 $cycleResults = @()
 $passed = 0
 $lastAttemptState = $null
+$globalCounters = [ordered]@{
+  renderProcessGone = 0
+  childProcessGone = 0
+  gpuCrash = 0
+  networkServiceCrash = 0
+  didFailLoad = 0
+  preloadError = 0
+}
 
 for ($i = 1; $i -le $Cycles; $i++) {
   $cycleOk = $true
@@ -85,7 +130,9 @@ for ($i = 1; $i -le $Cycles; $i++) {
     open = $openOk
     dashboard = $dashOk
     crash = Has-CrashSignals $openRaw
+    counters = Get-CrashCounters $openRaw
   }
+  Add-CrashCounters $globalCounters $phase.startup.counters
   if (-not $openOk -or -not $dashOk -or (Has-CrashSignals $openRaw)) { $cycleOk = $false }
 
   Stop-AppGracefully
@@ -115,7 +162,9 @@ for ($i = 1; $i -le $Cycles; $i++) {
   $phase.login = [ordered]@{
     selftest = $loginOk
     crash = Has-CrashSignals $loginRaw
+    counters = Get-CrashCounters $loginRaw
   }
+  Add-CrashCounters $globalCounters $phase.login.counters
   if (-not $loginOk -or (Has-CrashSignals $loginRaw)) { $cycleOk = $false }
 
   if ($attemptState) {
@@ -134,7 +183,9 @@ for ($i = 1; $i -le $Cycles; $i++) {
     open = $reopenOk
     dashboard = $reopenDash
     crash = Has-CrashSignals $reopenRaw
+    counters = Get-CrashCounters $reopenRaw
   }
+  Add-CrashCounters $globalCounters $phase.reopen.counters
   if (-not $reopenOk -or -not $reopenDash -or (Has-CrashSignals $reopenRaw)) { $cycleOk = $false }
 
   Stop-AppGracefully
@@ -161,9 +212,18 @@ if ($lastAttemptState) {
   } 15000
   $cbRaw = Read-BootRaw $boot
   $callbackCrash = Has-CrashSignals $cbRaw
+  $callbackCounters = Get-CrashCounters $cbRaw
+  Add-CrashCounters $globalCounters $callbackCounters
   $callbackValidated = $cbProcess -and $cbHandled -and (-not $callbackCrash)
   Stop-AppGracefully
 }
+
+$strictApproved =
+  ($passed -eq $Cycles) -and
+  ($globalCounters.renderProcessGone -eq 0) -and
+  ($globalCounters.childProcessGone -eq 0) -and
+  ($globalCounters.gpuCrash -eq 0) -and
+  ($globalCounters.networkServiceCrash -eq 0)
 
 $result = [ordered]@{
   installExit = $install.ExitCode
@@ -173,6 +233,8 @@ $result = [ordered]@{
   callbackValidated = $callbackValidated
   callbackCrash = $callbackCrash
   noCrashAllCycles = ($passed -eq $Cycles)
+  strictApproved = $strictApproved
+  counters = $globalCounters
   details = $cycleResults
 }
 

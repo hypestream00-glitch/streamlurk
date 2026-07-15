@@ -114,6 +114,7 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
   const startupOpenedAt = Date.now();
   let startupWindowRecoveryAttempts = 0;
   const MAX_STARTUP_WINDOW_RECOVERY_ATTEMPTS = 2;
+  let mainWindowRecreateScheduled = false;
   let preloadStatus: { status: 'ok' | 'warning' | 'error' | 'unknown'; details?: string } = { status: 'unknown' };
   let rendererStatus: { status: 'ok' | 'warning' | 'error' | 'unknown'; details?: string } = { status: 'unknown' };
   let ipcStatus: { status: 'ok' | 'warning' | 'error' | 'unknown'; details?: string } = { status: 'unknown' };
@@ -244,8 +245,43 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
     return true;
   };
 
+  const scheduleMainWindowRecreate = (reason: string): void => {
+    if (mainWindowRecreateScheduled || appState.__streamlurkShuttingDown) {
+      return;
+    }
+
+    mainWindowRecreateScheduled = true;
+    console.warn(`[BOOT] agendando recriacao da janela reason=${reason}`);
+    void appendBootLog(`[BOOT] window-recreate reason=${reason}`);
+
+    const current = mainWindow;
+    if (current && !current.isDestroyed()) {
+      current.destroy();
+    }
+
+    setTimeout(() => {
+      try {
+        if (appState.__streamlurkShuttingDown) {
+          return;
+        }
+
+        const recreated = ensureMainWindow();
+        if (isWindowAlive(recreated)) {
+          showAndFocusMainWindow();
+          flushPendingDeepLinks();
+        }
+      } finally {
+        mainWindowRecreateScheduled = false;
+      }
+    }, 350);
+  };
+
   const createAndAttachMainWindow = (): BrowserWindow => {
-    const window = createMainWindow();
+    const window = createMainWindow({
+      onRendererHardFailure: (reason) => {
+        scheduleMainWindowRecreate(reason);
+      }
+    });
     attachMainWindowLifecycle(window);
     liveManager?.attachToWindow(window);
     window.webContents.once('did-finish-load', () => {
@@ -439,6 +475,17 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
       return;
     }
 
+    const currentMainWindow = mainWindow;
+    const isMainWindowRenderer =
+      Boolean(currentMainWindow) &&
+      !currentMainWindow.isDestroyed() &&
+      !currentMainWindow.webContents.isDestroyed() &&
+      webContents.id === currentMainWindow.webContents.id;
+
+    if (!isMainWindowRenderer) {
+      return;
+    }
+
     console.error('[BOOT] render-process-gone', { details, url: webContents.getURL() });
     rendererStatus = { status: 'error', details: `render-process-gone ${details.reason}` };
     pushRuntimeError('app-render-process-gone', details.reason);
@@ -447,6 +494,13 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
 
   app.on('child-process-gone', (_event, details) => {
     if (appState.__streamlurkShuttingDown) {
+      return;
+    }
+
+    // Utility/GPU subprocesses can be restarted by Chromium without user-visible impact.
+    // Keep runtime noise low and only treat non-recoverable process exits as crash signals.
+    if (details.type === 'Utility' || details.type === 'GPU') {
+      console.warn('[BOOT] child-process-gone (recoverable)', details);
       return;
     }
 
@@ -583,6 +637,17 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
   });
 
   app.on('window-all-closed', () => {
+    if (appState.__streamlurkShuttingDown) {
+      void services?.points.destroy();
+      slotQueueService?.stop();
+      liveManager?.destroy();
+      rotationManager?.stop();
+      if (process.platform !== 'darwin') {
+        app.quit();
+      }
+      return;
+    }
+
     const startupWindowClosedUnexpectedly =
       process.platform !== 'darwin' &&
       Date.now() - startupOpenedAt < 60_000 &&

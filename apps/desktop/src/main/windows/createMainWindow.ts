@@ -6,6 +6,10 @@ import { app, BrowserWindow, shell } from 'electron';
 const MAX_RENDERER_RECOVERY_ATTEMPTS = 1;
 const FORCE_WINDOW_SHOW_FALLBACK_MS = 2_500;
 
+type CreateMainWindowOptions = {
+  onRendererHardFailure?: (reason: string) => void;
+};
+
 function buildRendererCsp(): string {
   return [
     "default-src 'self'",
@@ -47,7 +51,7 @@ function isRendererDocument(url: string): boolean {
   }
 }
 
-export function createMainWindow(): BrowserWindow {
+export function createMainWindow(options: CreateMainWindowOptions = {}): BrowserWindow {
   const preloadPath = join(__dirname, '../preload/index.js');
   const iconPath = join(process.cwd(), 'build/icon.ico');
   const icon = existsSync(iconPath) ? iconPath : undefined;
@@ -72,6 +76,9 @@ export function createMainWindow(): BrowserWindow {
 
   const session = window.webContents.session;
   let rendererRecoveryAttempts = 0;
+  let recoveryInFlight = false;
+  let rendererDidFinishLoad = false;
+  let rendererLoadInFlight = false;
 
   const isAppShuttingDown = (): boolean => {
     const state = app as Electron.App & { __streamlurkShuttingDown?: boolean };
@@ -88,17 +95,66 @@ export function createMainWindow(): BrowserWindow {
     await window.loadURL(encoded);
   };
 
-  const attemptRendererRecovery = (reason: string): void => {
-    if (rendererRecoveryAttempts < MAX_RENDERER_RECOVERY_ATTEMPTS) {
-      rendererRecoveryAttempts += 1;
-      console.warn('[WINDOW] renderer recovery attempt', { attempt: rendererRecoveryAttempts, reason });
-      window.webContents.reload();
+  const loadRendererEntry = async (): Promise<void> => {
+    if (!window || window.isDestroyed() || !window.webContents || window.webContents.isDestroyed()) {
       return;
     }
 
-    void showStartupRecoveryScreen(reason).catch((error) => {
-      console.error('[WINDOW] recovery screen failed', error);
-    });
+    if (rendererLoadInFlight) {
+      return;
+    }
+
+    rendererLoadInFlight = true;
+    try {
+      if (process.env.ELECTRON_RENDERER_URL) {
+        await window.loadURL(process.env.ELECTRON_RENDERER_URL);
+        return;
+      }
+
+      await window.loadFile(join(__dirname, '../renderer/index.html'));
+    } finally {
+      rendererLoadInFlight = false;
+    }
+  };
+
+  const attemptRendererRecovery = (reason: string): void => {
+    if (recoveryInFlight) {
+      return;
+    }
+
+    recoveryInFlight = true;
+
+    if (rendererRecoveryAttempts < MAX_RENDERER_RECOVERY_ATTEMPTS) {
+      rendererRecoveryAttempts += 1;
+      console.warn('[WINDOW] renderer recovery attempt', { attempt: rendererRecoveryAttempts, reason });
+
+      if (
+        reason.startsWith('render-process-gone') ||
+        reason.startsWith('preload-error') ||
+        reason.startsWith('unresponsive')
+      ) {
+        options.onRendererHardFailure?.(reason);
+        recoveryInFlight = false;
+        return;
+      }
+
+      void loadRendererEntry()
+        .catch((error) => {
+          console.error('[WINDOW] renderer recovery load failed', error);
+        })
+        .finally(() => {
+          recoveryInFlight = false;
+        });
+      return;
+    }
+
+    void showStartupRecoveryScreen(reason)
+      .catch((error) => {
+        console.error('[WINDOW] recovery screen failed', error);
+      })
+      .finally(() => {
+        recoveryInFlight = false;
+      });
   };
 
   session.setPermissionRequestHandler((webContents, permission, callback) => {
@@ -133,6 +189,11 @@ export function createMainWindow(): BrowserWindow {
     }
   });
 
+  window.webContents.on('did-finish-load', () => {
+    rendererDidFinishLoad = true;
+    rendererRecoveryAttempts = 0;
+  });
+
   window.webContents.on('did-fail-load', (_event, code, description, validatedUrl) => {
     if (isAppShuttingDown()) {
       return;
@@ -140,6 +201,12 @@ export function createMainWindow(): BrowserWindow {
 
     // Chromium uses ERR_ABORTED (-3) for intentional navigation interruption.
     if (code === -3) {
+      return;
+    }
+
+    // Chromium can emit ERR_FAILED (-2) for interrupted same-document/main-frame
+    // transitions while the renderer still starts correctly.
+    if (code === -2 && rendererDidFinishLoad) {
       return;
     }
 
@@ -208,49 +275,18 @@ export function createMainWindow(): BrowserWindow {
     }
   }, FORCE_WINDOW_SHOW_FALLBACK_MS);
 
-  if (process.env.ELECTRON_RENDERER_URL) {
-    if (!window || window.isDestroyed()) {
-      return window;
+  void loadRendererEntry().catch((error) => {
+    if (isAppShuttingDown()) {
+      return;
     }
 
-    if (!window.webContents || window.webContents.isDestroyed()) {
-      return window;
+    const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : '';
+    if (code === 'ERR_ABORTED' || code === 'ERR_FAILED') {
+      return;
     }
 
-    void window.loadURL(process.env.ELECTRON_RENDERER_URL).catch((error) => {
-      if (isAppShuttingDown()) {
-        return;
-      }
-
-      const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : '';
-      if (code === 'ERR_ABORTED') {
-        return;
-      }
-
-      console.warn('[createMainWindow] loadURL skipped/failed:', error);
-    });
-  } else {
-    if (!window || window.isDestroyed()) {
-      return window;
-    }
-
-    if (!window.webContents || window.webContents.isDestroyed()) {
-      return window;
-    }
-
-    void window.loadFile(join(__dirname, '../renderer/index.html')).catch((error) => {
-      if (isAppShuttingDown()) {
-        return;
-      }
-
-      const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : '';
-      if (code === 'ERR_ABORTED') {
-        return;
-      }
-
-      console.warn('[createMainWindow] loadFile skipped/failed:', error);
-    });
-  }
+    console.warn('[createMainWindow] renderer entry load failed:', error);
+  });
 
   return window;
 }

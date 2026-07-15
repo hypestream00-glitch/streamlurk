@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.0.1 - 2026-07-15
+
+Hotfix de estabilidade focado exclusivamente em eliminar encerramentos intermitentes do renderer.
+
+### Correções de estabilidade
+
+- BrowserWindow: recuperacao de falha do renderer mudou de `reload()` para recriacao controlada da janela principal, evitando cascata de falhas durante transicoes de navegacao.
+- did-fail-load: filtragem de falhas transitórias (`ERR_ABORTED` e `ERR_FAILED` em transicoes interrompidas) para nao disparar recovery agressivo indevido.
+- Electron lifecycle: recovery de `window-all-closed` agora respeita estado real de shutdown para nao reabrir janela durante encerramento legitimo.
+- render-process-gone: listener global agora considera apenas a WebContents da janela principal como sinal critico.
+- child-process-gone: subprocessos `GPU` e `Utility` recuperaveis deixaram de ser tratados como crash fatal de app.
+- Script de estabilidade endurecido para 50 ciclos com contadores estritos de `render-process-gone`, `process-gone`, crash de GPU e crash de Network Service.
+
+### Validacao
+
+- 50/50 ciclos aprovados em instalacao, abertura, login, fechamento e reabertura.
+- 0 `render-process-gone`.
+- 0 `child-process-gone`.
+- 0 crash de GPU.
+- 0 crash de Network Service.
+- `strictApproved=true` no resumo de estabilidade.
+
 ## v1.0.0 - 2026-07-15
 
 Primeira versao oficial do StreamLurk.
