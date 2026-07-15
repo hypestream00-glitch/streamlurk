@@ -201,7 +201,34 @@ export function registerIpcHandlers({ getWindow, services, liveManager, rotation
     await services.auth.signOut();
   });
 
-  services.auth.onOAuthError((message) => send(IpcChannel.AuthOAuthError, message));
+  ipcMain.handle(IpcChannel.AuthGetKickLastDiagnostic, async () => {
+    if (!(services.auth instanceof SupabaseAuthService)) {
+      return null;
+    }
+
+    return services.auth.getLastKickDiagnostic();
+  });
+
+  if (services.auth instanceof SupabaseAuthService) {
+    services.auth.onOAuthDiagnostic((payload) => send(IpcChannel.AuthOAuthError, payload));
+  } else {
+    services.auth.onOAuthError((message) =>
+      send(IpcChannel.AuthOAuthError, {
+        message,
+        correlationId: 'N/A',
+        diagnosticCode: 'N/A',
+        diagnosticFilePath: null,
+        stage: 'AUTH_ERROR',
+        endpoint: null,
+        status: null,
+        redirectUri: null,
+        statePreview: null,
+        pkcePreview: null,
+        error: null,
+        errorDescription: message
+      })
+    );
+  }
 
   ipcMain.handle(IpcChannel.AuthSignOut, () => services.auth.signOut());
 

@@ -1,0 +1,7 @@
+project_id = "ezbsdzngtxdznnrjktid"
+
+[functions.kick-callback]
+verify_jwt = false
+
+[functions.kick-token-exchange]
+verify_jwt = false

@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 import { appendFile, mkdir } from 'node:fs/promises';
 
@@ -97,6 +99,37 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
   void appendBootLog(`[BOOT] appPath=${app.getAppPath()}`);
   console.warn(`[BOOT] userDataPath=${app.getPath('userData')}`);
   void appendBootLog(`[BOOT] userDataPath=${app.getPath('userData')}`);
+  console.warn(`[BOOT] resourcesPath=${process.resourcesPath}`);
+  void appendBootLog(`[BOOT] resourcesPath=${process.resourcesPath}`);
+  console.warn(`[BOOT] sessionDataPath=${app.getPath('sessionData')}`);
+  void appendBootLog(`[BOOT] sessionDataPath=${app.getPath('sessionData')}`);
+  console.warn(`[BOOT] cachePath=${app.getPath('cache')}`);
+  void appendBootLog(`[BOOT] cachePath=${app.getPath('cache')}`);
+
+  const logRuntimeDirectories = async (): Promise<void> => {
+    const resourceDir = process.resourcesPath;
+    const sessionDataPath = app.getPath('sessionData');
+    const cachePath = app.getPath('cache');
+
+    const logDirectory = async (label: string, directoryPath: string): Promise<void> => {
+      try {
+        const entries = await readdir(directoryPath, { withFileTypes: true });
+        const names = entries.slice(0, 40).map((entry) => `${entry.isDirectory() ? '[D]' : '[F]'} ${entry.name}`);
+        console.warn(`[BOOT] ${label} entries=`, names);
+        void appendBootLog(`[BOOT] ${label} entries=${names.join(' | ')}`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[BOOT] ${label} read failed`, message);
+        void appendBootLog(`[BOOT] ${label} read failed=${message}`);
+      }
+    };
+
+    await logDirectory('resources', resourceDir);
+    await logDirectory('sessionData', sessionDataPath);
+    await logDirectory('cache', cachePath);
+  };
+
+  void logRuntimeDirectories();
 
   let mainWindow: BrowserWindow | null = null;
   let liveManager: LiveManager | null = null;
@@ -110,6 +143,7 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
   const pendingDeepLinks: string[] = [];
   let lastHandledCallbackUrl: string | null = null;
   let lastHandledCallbackAt = 0;
+  const handledCallbackFingerprints = new Map<string, number>();
   let updateShutdownPrepared = false;
   const startupOpenedAt = Date.now();
   let startupWindowRecoveryAttempts = 0;
@@ -189,6 +223,25 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
     }
 
     const now = Date.now();
+    const callbackFingerprint = (() => {
+      if (!parsed.code || !parsed.state) return null;
+      return createHash('sha256').update(`${parsed.code}::${parsed.state}`).digest('hex');
+    })();
+
+    if (callbackFingerprint) {
+      const seenAt = handledCallbackFingerprints.get(callbackFingerprint);
+      if (seenAt && now - seenAt < 15 * 60_000) {
+        console.warn('[DEEP_LINK] duplicate callback fingerprint ignored');
+        return;
+      }
+      handledCallbackFingerprints.set(callbackFingerprint, now);
+      for (const [fingerprint, ts] of handledCallbackFingerprints.entries()) {
+        if (now - ts > 20 * 60_000) {
+          handledCallbackFingerprints.delete(fingerprint);
+        }
+      }
+    }
+
     const duplicateCallback =
       lastHandledCallbackUrl === parsed.url &&
       now - lastHandledCallbackAt < 10_000;
@@ -284,6 +337,18 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
     });
     attachMainWindowLifecycle(window);
     liveManager?.attachToWindow(window);
+    window.webContents.on('did-start-loading', () => {
+      console.warn('[WINDOW] did-start-loading');
+      void appendBootLog('[WINDOW] did-start-loading');
+    });
+    window.webContents.on('dom-ready', () => {
+      console.warn('[WINDOW] dom-ready');
+      void appendBootLog('[WINDOW] dom-ready');
+    });
+    window.webContents.on('did-frame-finish-load', (_event, isMainFrame) => {
+      console.warn('[WINDOW] did-frame-finish-load', { isMainFrame });
+      void appendBootLog(`[WINDOW] did-frame-finish-load isMainFrame=${String(isMainFrame)}`);
+    });
     window.webContents.once('did-finish-load', () => {
       console.warn('[BOOT] Renderer carregado');
       void appendBootLog('[BOOT] Renderer carregado');
@@ -306,8 +371,10 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
     });
     window.webContents.on('render-process-gone', (_event, details) => {
       rendererStatus = { status: 'error', details: `render-process-gone ${details.reason}` };
-      pushRuntimeError('render-process-gone', details.reason);
-      void appendBootLog(`[BOOT] render-process-gone=${details.reason}`);
+      pushRuntimeError('render-process-gone', `${details.reason} exitCode=${String(details.exitCode)}`);
+      void appendBootLog(
+        `[BOOT] render-process-gone reason=${details.reason} exitCode=${String(details.exitCode)} details=${JSON.stringify(details)}`
+      );
     });
     mainWindow = window;
     return window;
@@ -513,12 +580,25 @@ if (!SINGLE_INSTANCE_ACQUIRED) {
                 return null;
               });
 
+              const readyState = await waitFor(async () => {
+                const state = await api.getState();
+                if (state.status === 'READY_ON_QUIT' || state.status === 'INSTALLING') {
+                  return state;
+                }
+                return null;
+              });
+
+              if (readyState) {
+                await api.quitAndInstall();
+              }
+
               return {
                 ok: Boolean(finalState),
-                stage: finalState ? 'download' : 'download-timeout',
+                stage: readyState ? 'install-requested' : finalState ? 'download' : 'download-timeout',
                 before,
                 available,
-                finalState
+                finalState,
+                readyState
               };
             } catch (error) {
               return {

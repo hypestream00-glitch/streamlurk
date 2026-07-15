@@ -25,6 +25,7 @@ import type {
   AdminUserPatch,
   AppLog,
   AuthSession,
+  KickOAuthErrorPayload,
   KickOAuthAttemptSnapshot,
   KickSignInOptions,
   KickSignInResult,
@@ -63,8 +64,9 @@ const api = {
     getKickOAuthAttempt: (attemptId: string): Promise<KickOAuthAttemptSnapshot> =>
       ipcRenderer.invoke(IpcChannel.AuthGetKickOAuthAttempt, attemptId),
     resetLoginSession: (): Promise<void> => ipcRenderer.invoke(IpcChannel.AuthResetLoginSession),
-    onOAuthError: (callback: (message: string) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, message: string): void => callback(message);
+    getLastKickDiagnostic: (): Promise<KickOAuthErrorPayload | null> => ipcRenderer.invoke(IpcChannel.AuthGetKickLastDiagnostic),
+    onOAuthError: (callback: (payload: KickOAuthErrorPayload) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: KickOAuthErrorPayload): void => callback(payload);
       ipcRenderer.on(IpcChannel.AuthOAuthError, listener);
       return () => ipcRenderer.removeListener(IpcChannel.AuthOAuthError, listener);
     },
