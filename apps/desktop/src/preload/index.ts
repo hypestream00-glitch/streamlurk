@@ -65,6 +65,7 @@ const api = {
       ipcRenderer.invoke(IpcChannel.AuthGetKickOAuthAttempt, attemptId),
     resetLoginSession: (): Promise<void> => ipcRenderer.invoke(IpcChannel.AuthResetLoginSession),
     getLastKickDiagnostic: (): Promise<KickOAuthErrorPayload | null> => ipcRenderer.invoke(IpcChannel.AuthGetKickLastDiagnostic),
+    exportKickDiagnostic: (): Promise<string | null> => ipcRenderer.invoke(IpcChannel.AuthExportKickDiagnostic),
     onOAuthError: (callback: (payload: KickOAuthErrorPayload) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, payload: KickOAuthErrorPayload): void => callback(payload);
       ipcRenderer.on(IpcChannel.AuthOAuthError, listener);

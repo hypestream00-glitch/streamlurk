@@ -209,6 +209,14 @@ export function registerIpcHandlers({ getWindow, services, liveManager, rotation
     return services.auth.getLastKickDiagnostic();
   });
 
+  ipcMain.handle(IpcChannel.AuthExportKickDiagnostic, async () => {
+    if (!(services.auth instanceof SupabaseAuthService)) {
+      return null;
+    }
+
+    return services.auth.exportLatestKickDiagnosticBundle();
+  });
+
   if (services.auth instanceof SupabaseAuthService) {
     services.auth.onOAuthDiagnostic((payload) => send(IpcChannel.AuthOAuthError, payload));
   } else {

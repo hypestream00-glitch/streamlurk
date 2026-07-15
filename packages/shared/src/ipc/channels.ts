@@ -6,6 +6,7 @@ export const IpcChannel = {
   AuthResetLoginSession: 'auth:reset-login-session',
   AuthOAuthError: 'auth:oauth-error',
   AuthGetKickLastDiagnostic: 'auth:get-kick-last-diagnostic',
+  AuthExportKickDiagnostic: 'auth:export-kick-diagnostic',
   AuthSignOut: 'auth:sign-out',
   AuthGetSession: 'auth:get-session',
   AuthRequestPasswordReset: 'auth:request-password-reset',

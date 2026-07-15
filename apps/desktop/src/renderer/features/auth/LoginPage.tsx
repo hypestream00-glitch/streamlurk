@@ -26,6 +26,7 @@ export function LoginPage(): JSX.Element {
   const [isLoading, setIsLoading] = useState(false);
   const [showPasswordFallback, setShowPasswordFallback] = useState(false);
   const [copiedDiagnostic, setCopiedDiagnostic] = useState(false);
+  const [exportedDiagnostic, setExportedDiagnostic] = useState(false);
 
   const handleKickClick = async (): Promise<void> => {
     try {
@@ -74,6 +75,13 @@ export function LoginPage(): JSX.Element {
     setTimeout(() => setCopiedDiagnostic(false), 2000);
   };
 
+  const handleExportDiagnostic = async (): Promise<void> => {
+    const exportedPath = await window.streamlurk.auth.exportKickDiagnostic();
+    if (!exportedPath) return;
+    setExportedDiagnostic(true);
+    setTimeout(() => setExportedDiagnostic(false), 2000);
+  };
+
   return (
     <AuthLayout title="Entrar no StreamLurk" subtitle="Comunidade privada de streamers da Kick">
       <div className="space-y-4">
@@ -102,7 +110,7 @@ export function LoginPage(): JSX.Element {
                 <p className="text-center text-[11px] text-red-200">
                   Codigo de diagnostico: <span className="font-semibold">{kickDiagnostic.diagnosticCode}</span>
                 </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <button
                     type="button"
                     onClick={() => void handleCopyDiagnostic()}
@@ -116,6 +124,13 @@ export function LoginPage(): JSX.Element {
                     className="w-full rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-100 transition-colors hover:border-red-300/45"
                   >
                     📂 Abrir pasta de logs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportDiagnostic()}
+                    className="w-full rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-100 transition-colors hover:border-red-300/45"
+                  >
+                    {exportedDiagnostic ? 'Pacote exportado' : '📦 Exportar diagnóstico'}
                   </button>
                 </div>
               </>

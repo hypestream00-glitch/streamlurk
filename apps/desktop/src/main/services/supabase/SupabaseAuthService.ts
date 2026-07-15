@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { app } from 'electron';
 import type {
@@ -117,6 +119,7 @@ export class SupabaseAuthService implements IAuthService {
   private lastKickDiagnostic: KickOAuthErrorPayload | null = null;
   private kickAuthPending = false;
   private kickAuthTimeout: ReturnType<typeof setTimeout> | null = null;
+  private readonly execFileAsync = promisify(execFile);
 
   async signUp(input: SignUpInput): Promise<AuthSession> {
     const { data, error } = await this.client.auth.signUp({
@@ -272,6 +275,59 @@ export class SupabaseAuthService implements IAuthService {
 
   getLastKickDiagnostic(): KickOAuthErrorPayload | null {
     return this.lastKickDiagnostic;
+  }
+
+  async exportLatestKickDiagnosticBundle(): Promise<string | null> {
+    const logsDir = app.getPath('logs');
+    const latestDiagnosticPath = this.getLatestDiagnosticJsonPath();
+    const diagnosticCode = this.lastKickDiagnostic?.diagnosticCode ?? 'SL-LATEST';
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const exportDir = path.join(logsDir, `oauth-diagnostic-${diagnosticCode}-${timestamp}`);
+    await mkdir(exportDir, { recursive: true });
+
+    const copyIfExists = async (sourcePath: string, targetName: string, fallbackContent = ''): Promise<void> => {
+      try {
+        const content = await readFile(sourcePath, 'utf8');
+        await writeFile(path.join(exportDir, targetName), content, 'utf8');
+      } catch {
+        await writeFile(path.join(exportDir, targetName), fallbackContent, 'utf8');
+      }
+    };
+
+    await copyIfExists(
+      latestDiagnosticPath,
+      'oauth-diagnostic.json',
+      JSON.stringify({ generatedAt: new Date().toISOString(), message: 'No oauth diagnostic found' }, null, 2)
+    );
+
+    const bootLogPath = path.join(logsDir, 'boot.log');
+    const updaterLogPath = path.join(logsDir, 'updater.log');
+    await copyIfExists(bootLogPath, 'boot.log', '');
+    await copyIfExists(updaterLogPath, 'updater.log', '');
+
+    const bootContent = await readFile(bootLogPath, 'utf8').catch(() => '');
+    const appLog = bootContent
+      .split(/\r?\n/)
+      .filter((line) => line.length > 0 && !line.includes('[renderer:console]'))
+      .join('\n');
+    const rendererLog = bootContent
+      .split(/\r?\n/)
+      .filter((line) => line.includes('[renderer:console]') || line.includes('[BOOT] Renderer'))
+      .join('\n');
+
+    await writeFile(path.join(exportDir, 'app.log'), appLog, 'utf8');
+    await writeFile(path.join(exportDir, 'renderer.log'), rendererLog, 'utf8');
+
+    const zipPath = path.join(logsDir, `oauth-diagnostic-${diagnosticCode}-${timestamp}.zip`);
+    await this.execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      `Compress-Archive -Path '${exportDir.replace(/'/g, "''")}\\*' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`
+    ]);
+
+    return zipPath;
   }
 
   /**
@@ -606,6 +662,10 @@ export class SupabaseAuthService implements IAuthService {
     return path.join(app.getPath('logs'), 'kick-oauth-diagnostics.ndjson');
   }
 
+  private getLatestDiagnosticJsonPath(): string {
+    return path.join(app.getPath('logs'), 'oauth-diagnostic.json');
+  }
+
   private getDiagnosticsSequenceFilePath(): string {
     return path.join(app.getPath('userData'), 'kick-oauth-diagnostic-seq.txt');
   }
@@ -771,6 +831,7 @@ export class SupabaseAuthService implements IAuthService {
     const filePath = this.getDiagnosticsFilePath();
     await mkdir(path.dirname(filePath), { recursive: true });
     await writeFile(filePath, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', flag: 'a' });
+    await writeFile(this.getLatestDiagnosticJsonPath(), JSON.stringify(payload, null, 2), 'utf8');
 
     return {
       correlationId,
