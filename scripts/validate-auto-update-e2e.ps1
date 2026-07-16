@@ -1,8 +1,11 @@
 param(
   [string]$Repo = 'hypestream00-glitch/streamlurk',
   [string]$FromTag = 'v1.0.2',
+  [string]$FromInstallerPath = '',
   [string]$ToVersion = '1.0.3',
-  [int]$Cycles = 20
+  [int]$Cycles = 20,
+  [ValidateSet('quitAndInstall','manual')]
+  [string]$InstallMode = 'quitAndInstall'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -106,8 +109,7 @@ function Stop-StreamLurkProcessTree {
     ($_.Name -eq 'crashpad_handler.exe') -or
     ($_.Name -eq 'elevate.exe') -or
     ($_.ExecutablePath -like '*@streamlurkdesktop*') -or
-    ($_.CommandLine -like '*@streamlurkdesktop*') -or
-    ($_.CommandLine -like '*StreamLurk-*')
+    ($_.CommandLine -like '*@streamlurkdesktop*')
   }
 
   foreach ($proc in $targets) {
@@ -127,10 +129,90 @@ function Stop-StreamLurkProcessTree {
   } 20000 500)
 }
 
+function Get-StreamLurkProcessSnapshot {
+  $items = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+    ($_.Name -like 'StreamLurk*.exe') -or
+    ($_.Name -eq 'Update.exe') -or
+    ($_.Name -eq 'crashpad_handler.exe') -or
+    ($_.Name -eq 'elevate.exe') -or
+    ($_.ExecutablePath -like '*@streamlurkdesktop*') -or
+    ($_.CommandLine -like '*@streamlurkdesktop*')
+  }
+
+  return @($items | Select-Object @{ n = 'pid'; e = { [int]$_.ProcessId } }, @{ n = 'name'; e = { $_.Name } }, @{ n = 'executablePath'; e = { $_.ExecutablePath } }, @{ n = 'commandLine'; e = { $_.CommandLine } })
+}
+
+function Get-BlockingFileProbe {
+  $exe = Get-InstalledExe
+  if (-not $exe) {
+    return [pscustomobject]@{
+      path = $null
+      renameSucceeded = $false
+      error = 'installed exe not found'
+    }
+  }
+
+  $installDir = Split-Path -Parent $exe
+  $asar = Join-Path $installDir 'resources\app.asar'
+  if (-not (Test-Path $asar)) {
+    return [pscustomobject]@{
+      path = $asar
+      renameSucceeded = $false
+      error = 'app.asar not found'
+    }
+  }
+
+  $tmpName = 'app.asar.lockprobe'
+  $tmpPath = Join-Path (Split-Path -Parent $asar) $tmpName
+
+  try {
+    Rename-Item -Path $asar -NewName $tmpName -ErrorAction Stop
+    Rename-Item -Path $tmpPath -NewName 'app.asar' -ErrorAction Stop
+    return [pscustomobject]@{
+      path = $asar
+      renameSucceeded = $true
+      error = $null
+    }
+  } catch {
+    return [pscustomobject]@{
+      path = $asar
+      renameSucceeded = $false
+      error = $_.Exception.Message
+    }
+  }
+}
+
 function Invoke-BaseInstall([string]$InstallerPath, [string]$ExpectedVersion) {
   Stop-StreamLurkProcessTree
 
-  Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru -Wait | Out-Null
+  $existingExe = Get-InstalledExe
+  $uninstaller = Get-Uninstaller -ExePath $existingExe
+  if ($uninstaller -and (Test-Path $uninstaller)) {
+    try {
+      Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait | Out-Null
+    } catch {
+    }
+    Start-Sleep -Milliseconds 800
+    Stop-StreamLurkProcessTree
+  }
+
+  $installerProc = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru
+  $installerFinished = Wait-Until {
+    try {
+      $proc = Get-Process -Id $installerProc.Id -ErrorAction SilentlyContinue
+      -not $proc
+    } catch {
+      $true
+    }
+  } 180000 500
+
+  if (-not $installerFinished) {
+    try {
+      Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID', [string]$installerProc.Id, '/T', '/F') -NoNewWindow -Wait | Out-Null
+    } catch {
+    }
+    throw "Falha ao instalar versão base: instalador não finalizou no tempo limite."
+  }
 
   $baseReady = Wait-Until {
     $candidate = Get-InstalledExe
@@ -289,25 +371,46 @@ foreach ($required in $requiredAssets) {
 }
 
 $fromInstallerName = "StreamLurk-$fromVersion-x64.exe"
-$fromInstallerPath = Join-Path $validationDir $fromInstallerName
-gh release download $FromTag --repo $Repo --pattern $fromInstallerName -D $validationDir | Out-Null
-if (-not (Test-Path $fromInstallerPath)) {
-  throw "Installer base não encontrado: $fromInstallerPath"
+$resolvedFromInstallerPath = $null
+if (-not [string]::IsNullOrWhiteSpace($FromInstallerPath)) {
+  $resolvedFromInstallerPath = $FromInstallerPath
+} else {
+  $resolvedFromInstallerPath = Join-Path $validationDir $fromInstallerName
+  gh release download $FromTag --repo $Repo --pattern $fromInstallerName -D $validationDir | Out-Null
+}
+
+if (-not (Test-Path $resolvedFromInstallerPath)) {
+  throw "Installer base não encontrado: $resolvedFromInstallerPath"
 }
 
 $selfTestOutputPath = Join-Path $validationDir 'updater-selftest.json'
+$transitionDiagPath = Join-Path $validationDir 'updater-install-transition.json'
+$nsisLogPath = Join-Path $validationDir 'nsis-install.log'
 $env:STREAMLURK_SELFTEST_UPDATER = '1'
 $env:STREAMLURK_SELFTEST_OUTPUT = $selfTestOutputPath
 $env:STREAMLURK_SELFTEST_FROM_VERSION = $fromVersion
+$env:STREAMLURK_UPDATER_DIAG_OUTPUT = $transitionDiagPath
+$env:STREAMLURK_NSIS_LOG_PATH = $nsisLogPath
+
+if ($InstallMode -eq 'manual') {
+  $env:STREAMLURK_UPDATER_SELFTEST_MANUAL = '1'
+} else {
+  Remove-Item Env:STREAMLURK_UPDATER_SELFTEST_MANUAL -ErrorAction SilentlyContinue
+}
 
 $cycleResults = @()
 $bootLogPath = Get-BootLogPath
 $updaterLogPath = Get-UpdaterLogPath
 
 for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
+  $stage = 'INIT'
+  $cycleStartedAt = Get-Date
   Stop-StreamLurkProcessTree
-  $baseExe = Invoke-BaseInstall -InstallerPath $fromInstallerPath -ExpectedVersion $fromVersion
+  $stage = 'BASE_INSTALL'
+  $baseExe = Invoke-BaseInstall -InstallerPath $resolvedFromInstallerPath -ExpectedVersion $fromVersion
   $installedBefore = (Get-Item $baseExe).VersionInfo.ProductVersion
+
+  $orphansBefore = Get-StreamLurkProcessSnapshot
 
   if (Test-Path $bootLogPath) {
     Remove-Item $bootLogPath -Force -ErrorAction SilentlyContinue
@@ -316,10 +419,13 @@ for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
     Remove-Item $updaterLogPath -Force -ErrorAction SilentlyContinue
   }
 
+  $stage = 'OPEN_APP'
   Start-Process -FilePath $baseExe | Out-Null
 
   $buttonClicked = $true
 
+  $stage = 'DOWNLOAD'
+  $downloadStartedAt = Get-Date
   $downloadStarted = Wait-Until {
     if (-not (Test-Path $updaterLogPath)) {
       return $false
@@ -328,7 +434,10 @@ for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
     $raw = Get-Content $updaterLogPath -Raw
     $raw -match '\[UPDATER\] Download iniciado por ação do usuário\.'
   } 120000
+  $downloadElapsedMs = [int](((Get-Date) - $downloadStartedAt).TotalMilliseconds)
 
+  $stage = 'INSTALL_AND_RESTART'
+  $installStartedAt = Get-Date
   $updatedToTarget = Wait-Until {
     $candidate = Get-InstalledExe
     if (-not $candidate) {
@@ -341,22 +450,57 @@ for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
       $false
     }
   } 420000
+  $installElapsedMs = [int](((Get-Date) - $installStartedAt).TotalMilliseconds)
 
+  $stage = 'BOOT_TARGET'
   $bootVersionReached = Wait-ForBootVersion -BootLogPath $bootLogPath -Version $ToVersion -TimeoutMs 90000
+  $stage = 'STABLE_POST_RESTART'
   $stableAfterRestart = Wait-ForStableRestart -StableMs 30000 -TimeoutMs 45000
   $finalExe = Get-InstalledExe
   $finalVersion = if ($finalExe) { (Get-Item $finalExe).VersionInfo.ProductVersion } else { $null }
+  $sessionStillPresent = Test-Path 'C:\Users\Administrador\AppData\Roaming\@streamlurk\desktop\kick-session.json'
+
+  $cycleSucceeded = ($buttonClicked -and $downloadStarted -and $updatedToTarget -and $bootVersionReached -and $stableAfterRestart -and $finalVersion -like "$ToVersion*")
+
+  $failureDiagnostics = $null
+  if (-not $cycleSucceeded) {
+    $failureDiagnostics = [ordered]@{
+      stage = $stage
+      blockingFileProbe = Get-BlockingFileProbe
+      processSnapshot = Get-StreamLurkProcessSnapshot
+      installerCommand = "autoUpdater.quitAndInstall() | baseInstall='/S $fromInstallerName'"
+      baseInstallerPath = $resolvedFromInstallerPath
+      initialVersion = $installedBefore
+      finalVersion = $finalVersion
+      updaterBlockingLine = (Get-LogTail -Path $updaterLogPath -Lines 240 | Where-Object { $_ -match 'UPDATER_BLOCKING_PROCESS|etapa=process-scan falha bloqueando|Erro:' })
+      bootErrorLine = (Get-LogTail -Path $bootLogPath -Lines 240 | Where-Object { $_ -match 'Falha ao desinstalar|codigo 2|código 2|quitAndInstall|before-quit-for-update|Stack:' })
+    }
+  }
 
   $cycleLog = [ordered]@{
     cycle = $cycle
+    startedAt = $cycleStartedAt.ToString('o')
+    finishedAt = (Get-Date).ToString('o')
     installedVersionBefore = $installedBefore
+    noOrphansBefore = (($orphansBefore | Measure-Object).Count -eq 0)
+    processSnapshotBefore = $orphansBefore
     buttonClicked = $buttonClicked
     downloadStarted = $downloadStarted
+    downloadElapsedMs = $downloadElapsedMs
     updatedToTarget = $updatedToTarget
+    installElapsedMs = $installElapsedMs
     bootVersionReached = $bootVersionReached
     stableAfterRestart = $stableAfterRestart
+    sessionStillPresent = $sessionStillPresent
     finalVersion = $finalVersion
-    success = ($buttonClicked -and $downloadStarted -and $updatedToTarget -and $bootVersionReached -and $stableAfterRestart -and $finalVersion -like "$ToVersion*")
+    installMode = $InstallMode
+    success = $cycleSucceeded
+    failureDiagnostics = $failureDiagnostics
+    transitionDiagnosticsPath = $transitionDiagPath
+    transitionDiagnostics = if (Test-Path $transitionDiagPath) { Get-Content $transitionDiagPath -Raw | ConvertFrom-Json } else { $null }
+    nsisLogPath = $nsisLogPath
+    nsisLogExists = (Test-Path $nsisLogPath)
+    nsisLogTail = if (Test-Path $nsisLogPath) { Get-Content $nsisLogPath -Tail 120 } else { @() }
     bootLogTail = Get-LogTail -Path $bootLogPath -Lines 40
     updaterLogTail = Get-LogTail -Path $updaterLogPath -Lines 40
   }
@@ -371,6 +515,7 @@ $summary = [ordered]@{
   repo = $Repo
   fromTag = $FromTag
   targetVersion = $ToVersion
+  releaseTag = $toTag
   cyclesRequested = $Cycles
   cyclesPassed = ($cycleResults | Where-Object { $_.success }).Count
   cyclesFailed = ($cycleResults | Where-Object { -not $_.success }).Count
@@ -381,4 +526,12 @@ $summary = [ordered]@{
 $summaryJson = $summary | ConvertTo-Json -Depth 8
 $summaryPath = Join-Path $validationDir 'auto-update-validation-summary.json'
 Set-Content -Path $summaryPath -Value $summaryJson -Encoding UTF8
+
+Remove-Item Env:STREAMLURK_SELFTEST_UPDATER -ErrorAction SilentlyContinue
+Remove-Item Env:STREAMLURK_SELFTEST_OUTPUT -ErrorAction SilentlyContinue
+Remove-Item Env:STREAMLURK_SELFTEST_FROM_VERSION -ErrorAction SilentlyContinue
+Remove-Item Env:STREAMLURK_UPDATER_DIAG_OUTPUT -ErrorAction SilentlyContinue
+Remove-Item Env:STREAMLURK_NSIS_LOG_PATH -ErrorAction SilentlyContinue
+Remove-Item Env:STREAMLURK_UPDATER_SELFTEST_MANUAL -ErrorAction SilentlyContinue
+
 $summaryJson

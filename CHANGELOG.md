@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.7 - 2026-07-16
+
+Release focada exclusivamente na integracao de handoff entre electron-updater e NSIS para validacao final do Auto Update em Windows.
+
+### Principais pontos
+
+- Ajuste de integracao no fluxo de instalacao automatica para evitar conflito entre estrategias de install-on-quit e quitAndInstall explicito.
+- Parametrizacao e log detalhado da chamada `quitAndInstall(isSilent, isForceRunAfter)` para rastreabilidade completa do handoff.
+- Remocao de encerramento agressivo no evento `before-quit-for-update` para nao interromper o takeover do instalador.
+- Instrumentacao adicional do handoff updater->installer com coleta de metadados do binario e sinais de seguranca do Windows.
+- Modo diagnostico manual preservado para comparacao direta com o fluxo `quitAndInstall`.
+
 ## v1.0.6 - 2026-07-16
 
 Release operacional para fechamento definitivo do Auto Update em Windows, com foco em eliminacao de falhas de desinstalacao por arquivo em uso (codigo 2).
