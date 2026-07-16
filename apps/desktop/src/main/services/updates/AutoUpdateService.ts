@@ -47,6 +47,8 @@ interface UpdaterProcessInfo {
   commandLine: string | null;
 }
 
+const PROCESS_SHUTDOWN_TIMEOUT_MS = 45_000;
+
 const DEFAULT_PERSISTED_STATE: PersistedUpdaterState = {
   updatePending: false,
   latestVersion: null,
@@ -219,10 +221,6 @@ export class AutoUpdateService {
       void this.checkForUpdates('resume');
     });
 
-    app.on('before-quit-for-update', () => {
-      void this.log('[UPDATER] before-quit-for-update disparado.');
-    });
-
     app.on('will-quit', () => {
       void this.log('[UPDATER] will-quit disparado.');
     });
@@ -235,6 +233,11 @@ export class AutoUpdateService {
 
       event.preventDefault();
       void this.installDownloadedUpdate('before-quit');
+    });
+
+    (app as unknown as { on: (event: string, listener: () => void) => void }).on('before-quit-for-update', () => {
+      void this.log('[UPDATER] before-quit-for-update disparado.');
+      void this.forceTerminateSiblingProcesses('before-quit-for-update');
     });
   }
 
@@ -333,10 +336,6 @@ export class AutoUpdateService {
       }
     });
 
-    autoUpdater.on('before-quit-for-update', () => {
-      void this.log('[UPDATER] before-quit-for-update disparado pelo autoUpdater.');
-    });
-
     autoUpdater.on('error', (error) => {
       this.setError(error, 'Falha no processo de atualização.');
     });
@@ -388,8 +387,8 @@ export class AutoUpdateService {
     }
 
     if (this.state.status !== 'UPDATE_AVAILABLE') {
-      await this.checkForUpdates('manual');
-      if (this.state.status !== 'UPDATE_AVAILABLE') {
+      const checkedState = await this.checkForUpdates('manual');
+      if (checkedState.status !== 'UPDATE_AVAILABLE') {
         return this.state;
       }
     }
@@ -595,10 +594,14 @@ export class AutoUpdateService {
     const command = [
       '$ErrorActionPreference = "SilentlyContinue"',
       '$items = Get-CimInstance Win32_Process | Where-Object {',
-      '  ($_.Name -eq "StreamLurk.exe") -or',
-      '  (($_.Name -eq "Update.exe") -and (($_.ExecutablePath -like "*@streamlurkdesktop*") -or ($_.CommandLine -like "*@streamlurkdesktop*"))) -or',
+      '  ($_.Name -like "StreamLurk*.exe") -or',
+      '  ($_.Name -eq "Update.exe") -or',
+      '  ($_.Name -eq "elevate.exe") -or',
+      '  ($_.Name -eq "crashpad_handler.exe") -or',
       '  ($_.ExecutablePath -like "*@streamlurkdesktop*") -or',
-      '  ($_.CommandLine -like "*@streamlurkdesktop*")',
+      '  ($_.ExecutablePath -like "*streamlurk*") -or',
+      '  ($_.CommandLine -like "*@streamlurkdesktop*") -or',
+      '  ($_.CommandLine -like "*streamlurk*")',
       '}',
       '$items | Select-Object @{n="pid";e={[int]$_.ProcessId}}, @{n="name";e={$_.Name}}, @{n="executablePath";e={$_.ExecutablePath}}, @{n="commandLine";e={$_.CommandLine}} | ConvertTo-Json -Compress'
     ].join('; ');
@@ -650,22 +653,50 @@ export class AutoUpdateService {
     return finalList.filter((proc) => proc.pid !== process.pid);
   }
 
-  private async prepareInstallerEnvironment(): Promise<void> {
-    await this.log('[UPDATER] etapa=process-scan inicio');
+  private async forceTerminateSiblingProcesses(reason: string): Promise<void> {
     const running = await this.listUpdaterRelatedProcesses();
     const blocking = running.filter((proc) => proc.pid !== process.pid);
-
-    for (const proc of running) {
-      await this.log(`[UPDATER] processo encontrado pid=${proc.pid} nome=${proc.name} path=${proc.executablePath ?? 'N/A'}`);
+    if (blocking.length === 0) {
+      return;
     }
 
+    await this.log(`[UPDATER] force-terminate reason=${reason} count=${blocking.length}`);
     for (const proc of blocking) {
-      await this.log(`[UPDATER] encerrando pid=${proc.pid} nome=${proc.name}`);
+      await this.log(`[UPDATER] force-terminate encerrando pid=${proc.pid} nome=${proc.name}`);
       const result = await this.killProcessTree(proc.pid);
-      await this.log(`[UPDATER] encerramento pid=${proc.pid} sucesso=${String(result.success)} code=${String(result.code ?? 'null')} stderr=${result.stderr.replace(/\r?\n/g, ' ').slice(0, 400)}`);
+      await this.log(`[UPDATER] force-terminate resultado pid=${proc.pid} sucesso=${String(result.success)} code=${String(result.code ?? 'null')} stderr=${result.stderr.replace(/\r?\n/g, ' ').slice(0, 300)}`);
+    }
+  }
+
+  private async prepareInstallerEnvironment(): Promise<void> {
+    await this.log('[UPDATER] etapa=process-scan inicio');
+    const maxRounds = 3;
+    for (let round = 1; round <= maxRounds; round += 1) {
+      const running = await this.listUpdaterRelatedProcesses();
+      const blocking = running.filter((proc) => proc.pid !== process.pid);
+
+      for (const proc of running) {
+        await this.log(`[UPDATER] processo encontrado pid=${proc.pid} nome=${proc.name} path=${proc.executablePath ?? 'N/A'}`);
+      }
+
+      if (blocking.length === 0) {
+        await this.log(`[UPDATER] etapa=process-scan sem bloqueios round=${round}`);
+        break;
+      }
+
+      await this.log(`[UPDATER] etapa=process-scan round=${round} bloqueios=${blocking.length}`);
+      for (const proc of blocking) {
+        await this.log(`[UPDATER] encerrando pid=${proc.pid} nome=${proc.name}`);
+        const result = await this.killProcessTree(proc.pid);
+        await this.log(`[UPDATER] encerramento pid=${proc.pid} sucesso=${String(result.success)} code=${String(result.code ?? 'null')} stderr=${result.stderr.replace(/\r?\n/g, ' ').slice(0, 400)}`);
+      }
+
+      if (round < maxRounds) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
     }
 
-    const stillBlocking = await this.waitForProcessesToExit(20_000);
+    const stillBlocking = await this.waitForProcessesToExit(PROCESS_SHUTDOWN_TIMEOUT_MS);
     if (stillBlocking.length > 0) {
       const details = stillBlocking.map((proc) => `${proc.name}(${proc.pid})`).join(', ');
       await this.log(`[UPDATER] etapa=process-scan falha bloqueando=${details}`);
@@ -707,6 +738,7 @@ export class AutoUpdateService {
 
   private setError(error: unknown, fallbackMessage: string): void {
     const message = error instanceof Error ? error.message : fallbackMessage;
+    const stack = error instanceof Error && typeof error.stack === 'string' ? error.stack : null;
     const lower = message.toLowerCase();
     const noPublishedReleaseYet =
       lower.includes('cannot parse releases feed') ||
@@ -724,6 +756,9 @@ export class AutoUpdateService {
     }
 
     void this.log(`[UPDATER] Erro: ${message}`);
+    if (stack) {
+      void this.log(`[UPDATER] Stack: ${stack}`);
+    }
 
     this.patchState({
       status: 'ERROR',

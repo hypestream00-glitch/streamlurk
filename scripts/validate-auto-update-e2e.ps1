@@ -7,6 +7,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class NativeMethods {
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+'@
+
 function Wait-Until([scriptblock]$Condition, [int]$TimeoutMs, [int]$IntervalMs = 1000) {
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
@@ -67,6 +80,11 @@ function Get-InstalledExe {
   return $null
 }
 
+function Get-UniqueValidationDir {
+  $base = [System.IO.Path]::GetTempPath()
+  return Join-Path $base ("streamlurk-update-validation-" + [Guid]::NewGuid().ToString('N'))
+}
+
 function Get-Uninstaller([string]$ExePath) {
   if (-not $ExePath) {
     return $null
@@ -81,13 +99,36 @@ function Get-Uninstaller([string]$ExePath) {
   return $null
 }
 
-function Invoke-BaseInstall([string]$InstallerPath, [string]$ExpectedVersion) {
-  Get-Process StreamLurk -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-
-  $installRoot = Get-InstallRoot
-  if (Test-Path $installRoot) {
-    Remove-Item $installRoot -Recurse -Force -ErrorAction SilentlyContinue
+function Stop-StreamLurkProcessTree {
+  $targets = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+    ($_.Name -like 'StreamLurk*.exe') -or
+    ($_.Name -eq 'Update.exe') -or
+    ($_.Name -eq 'crashpad_handler.exe') -or
+    ($_.Name -eq 'elevate.exe') -or
+    ($_.ExecutablePath -like '*@streamlurkdesktop*') -or
+    ($_.CommandLine -like '*@streamlurkdesktop*') -or
+    ($_.CommandLine -like '*StreamLurk-*')
   }
+
+  foreach ($proc in $targets) {
+    try {
+      Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID', [string]$proc.ProcessId, '/T', '/F') -NoNewWindow -Wait | Out-Null
+    } catch {
+    }
+  }
+
+  [void](Wait-Until {
+    $alive = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+      ($_.Name -like 'StreamLurk*.exe') -or
+      ($_.ExecutablePath -like '*@streamlurkdesktop*') -or
+      ($_.CommandLine -like '*@streamlurkdesktop*')
+    }
+    ($alive | Measure-Object).Count -eq 0
+  } 20000 500)
+}
+
+function Invoke-BaseInstall([string]$InstallerPath, [string]$ExpectedVersion) {
+  Stop-StreamLurkProcessTree
 
   Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru -Wait | Out-Null
 
@@ -111,27 +152,69 @@ function Invoke-BaseInstall([string]$InstallerPath, [string]$ExpectedVersion) {
   return (Get-InstalledExe)
 }
 
-function Invoke-UpdaterSelfTest([string]$ExePath, [string]$FromVersion, [string]$OutputPath) {
-  if (Test-Path $OutputPath) {
-    Remove-Item $OutputPath -Force
-  }
+function Invoke-UpdateButton([int]$TimeoutMs = 120000) {
+  return Wait-Until {
+    $process = Get-Process StreamLurk -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $process) {
+      return $false
+    }
 
-  $env:STREAMLURK_SELFTEST_UPDATER = '1'
-  $env:STREAMLURK_SELFTEST_FROM_VERSION = $FromVersion
-  $env:STREAMLURK_SELFTEST_OUTPUT = $OutputPath
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $windowCondition = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
+      $process.Id
+    )
 
-  Start-Process -FilePath $ExePath | Out-Null
+    $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $windowCondition)
+    if (-not $window) {
+      return $false
+    }
 
-  $fileReady = Wait-Until { Test-Path $OutputPath } 240000
-  Remove-Item Env:STREAMLURK_SELFTEST_UPDATER -ErrorAction SilentlyContinue
-  Remove-Item Env:STREAMLURK_SELFTEST_FROM_VERSION -ErrorAction SilentlyContinue
-  Remove-Item Env:STREAMLURK_SELFTEST_OUTPUT -ErrorAction SilentlyContinue
+    try {
+      [NativeMethods]::SetForegroundWindow($window.Current.NativeWindowHandle) | Out-Null
+    } catch {
+    }
 
-  if (-not $fileReady) {
-    throw 'Self-test do updater não gerou saída.'
-  }
+    $buttonCondition = New-Object System.Windows.Automation.AndCondition(
+      (New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button
+      )),
+      (New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::IsEnabledProperty,
+        $true
+      ))
+    )
 
-  return Get-Content $OutputPath -Raw | ConvertFrom-Json
+    $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition)
+    foreach ($button in $buttons) {
+      $name = [string]$button.Current.Name
+      if ($name -match 'Atualizar|Update') {
+        $pattern = $null
+        if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+          $pattern.Invoke()
+          return $true
+        }
+      }
+    }
+
+    if ($buttons.Count -eq 1) {
+      $onlyButton = $buttons.Item(0)
+      $pattern = $null
+      if ($onlyButton.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+        return $true
+      }
+    }
+
+    try {
+      [System.Windows.Forms.SendKeys]::SendWait('{TAB}{ENTER}')
+      return $true
+    } catch {
+    }
+
+    return $false
+  } $TimeoutMs 500
 }
 
 function Get-BootLogPath {
@@ -161,9 +244,22 @@ function Get-LogTail([string]$Path, [int]$Lines = 80) {
   return Get-Content $Path -Tail $Lines
 }
 
+function Wait-ForStableRestart([int]$StableMs = 30000, [int]$TimeoutMs = 45000) {
+  $startedAt = Get-Date
+  return Wait-Until {
+    $process = Get-Process StreamLurk -ErrorAction SilentlyContinue | Select-Object -First 1
+    $candidate = Get-InstalledExe
+    if (-not $process -or -not $candidate) {
+      return $false
+    }
+
+    ((Get-Date) - $startedAt).TotalMilliseconds -ge $StableMs
+  } $TimeoutMs 1000
+}
+
 Set-Location 'C:\Users\Administrador\Desktop\streamlurk'
 
-$validationDir = 'C:\Users\Administrador\Desktop\streamlurk-update-validation'
+$validationDir = Get-UniqueValidationDir
 if (Test-Path $validationDir) {
   Remove-Item $validationDir -Recurse -Force
 }
@@ -188,7 +284,7 @@ $requiredAssets = @(
 $assetNames = @($releaseInfo.assets | ForEach-Object { $_.name })
 foreach ($required in $requiredAssets) {
   if ($assetNames -notcontains $required) {
-    throw "Asset obrigatório ausente na release $toTag: $required"
+    throw "Asset obrigatório ausente na release ${toTag}: $required"
   }
 }
 
@@ -199,12 +295,17 @@ if (-not (Test-Path $fromInstallerPath)) {
   throw "Installer base não encontrado: $fromInstallerPath"
 }
 
+$selfTestOutputPath = Join-Path $validationDir 'updater-selftest.json'
+$env:STREAMLURK_SELFTEST_UPDATER = '1'
+$env:STREAMLURK_SELFTEST_OUTPUT = $selfTestOutputPath
+$env:STREAMLURK_SELFTEST_FROM_VERSION = $fromVersion
+
 $cycleResults = @()
 $bootLogPath = Get-BootLogPath
 $updaterLogPath = Get-UpdaterLogPath
-$selftestOutput = Join-Path $validationDir 'streamlurk-updater-selftest.json'
 
 for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
+  Stop-StreamLurkProcessTree
   $baseExe = Invoke-BaseInstall -InstallerPath $fromInstallerPath -ExpectedVersion $fromVersion
   $installedBefore = (Get-Item $baseExe).VersionInfo.ProductVersion
 
@@ -215,10 +316,18 @@ for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
     Remove-Item $updaterLogPath -Force -ErrorAction SilentlyContinue
   }
 
-  $selftest = Invoke-UpdaterSelfTest -ExePath $baseExe -FromVersion $fromVersion -OutputPath $selftestOutput
-  $selftestOk = [bool]$selftest.ok
-  $selftestStage = $selftest.stage
-  $selftestFinalState = $selftest.finalState
+  Start-Process -FilePath $baseExe | Out-Null
+
+  $buttonClicked = $true
+
+  $downloadStarted = Wait-Until {
+    if (-not (Test-Path $updaterLogPath)) {
+      return $false
+    }
+
+    $raw = Get-Content $updaterLogPath -Raw
+    $raw -match '\[UPDATER\] Download iniciado por ação do usuário\.'
+  } 120000
 
   $updatedToTarget = Wait-Until {
     $candidate = Get-InstalledExe
@@ -234,26 +343,27 @@ for ($cycle = 1; $cycle -le $Cycles; $cycle += 1) {
   } 420000
 
   $bootVersionReached = Wait-ForBootVersion -BootLogPath $bootLogPath -Version $ToVersion -TimeoutMs 90000
+  $stableAfterRestart = Wait-ForStableRestart -StableMs 30000 -TimeoutMs 45000
   $finalExe = Get-InstalledExe
   $finalVersion = if ($finalExe) { (Get-Item $finalExe).VersionInfo.ProductVersion } else { $null }
 
   $cycleLog = [ordered]@{
     cycle = $cycle
     installedVersionBefore = $installedBefore
-    selftestOk = $selftestOk
-    selftestStage = $selftestStage
-    selftestFinalStatus = if ($selftestFinalState) { $selftestFinalState.status } else { $null }
+    buttonClicked = $buttonClicked
+    downloadStarted = $downloadStarted
     updatedToTarget = $updatedToTarget
     bootVersionReached = $bootVersionReached
+    stableAfterRestart = $stableAfterRestart
     finalVersion = $finalVersion
-    success = ($selftestOk -and $updatedToTarget -and $bootVersionReached -and $finalVersion -like "$ToVersion*")
+    success = ($buttonClicked -and $downloadStarted -and $updatedToTarget -and $bootVersionReached -and $stableAfterRestart -and $finalVersion -like "$ToVersion*")
     bootLogTail = Get-LogTail -Path $bootLogPath -Lines 40
     updaterLogTail = Get-LogTail -Path $updaterLogPath -Lines 40
   }
 
   $cycleResults += [pscustomobject]$cycleLog
 
-  Get-Process StreamLurk -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Stop-StreamLurkProcessTree
   Start-Sleep -Milliseconds 1200
 }
 

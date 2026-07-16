@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.6 - 2026-07-16
+
+Release operacional para fechamento definitivo do Auto Update em Windows, com foco em eliminacao de falhas de desinstalacao por arquivo em uso (codigo 2).
+
+### Principais pontos
+
+- Hardening do fluxo de instalacao com varredura e encerramento de processos relacionados antes do `quitAndInstall()`.
+- Encerramento em rodadas com espera estendida para liberar handles de arquivo antes da troca de binarios.
+- Instrumentacao adicional para diagnostico: stack completa, etapa de falha, processos bloqueadores e contexto do instalador.
+- Ajustes no validador E2E para limpeza de processos orfaos entre ciclos, sem remover dados legitimos de sessao.
+- Validacao alvo: ciclo real de atualizacao v1.0.5 -> v1.0.6 em ambiente limpo.
+
 ## v1.0.3 - 2026-07-15
 
 Versao tecnica temporaria para validar o fluxo completo de Auto Update em ambiente real.
